@@ -8,18 +8,67 @@ DERIVED="${REPO_ROOT}/build/vcam-derived"
 
 SIGN_HASH="${SIGN_IDENTITY:-}"
 TEAM_ID="${DEVELOPMENT_TEAM:-}"
+XCODE_TEAM_INFO="$(python3 - <<'PY'
+import os, plistlib
+p = os.path.expanduser("~/Library/Preferences/com.apple.dt.Xcode.plist")
+paid = []
+free = []
+if os.path.exists(p):
+    try:
+        with open(p, "rb") as f:
+            pl = plistlib.load(f)
+        by_id = pl.get("IDEProvisioningTeamByIdentifier", {})
+        for _, entries in by_id.items():
+            if not isinstance(entries, list):
+                continue
+            for item in entries:
+                tid = str(item.get("teamID", "")).strip()
+                tname = str(item.get("teamName", "")).strip()
+                is_free = bool(item.get("isFreeProvisioningTeam", True))
+                if tid:
+                    (free if is_free else paid).append((tid, tname, is_free))
+    except Exception:
+        pass
+if paid:
+    tid, tname, _ = paid[0]
+    print(f"0|{tid}|{tname}")
+elif free:
+    tid, tname, _ = free[0]
+    print(f"1|{tid}|{tname}")
+else:
+    print("0||")
+PY
+)"
+IS_FREE_TEAM="${XCODE_TEAM_INFO%%|*}"
+REST_INFO="${XCODE_TEAM_INFO#*|}"
+XCODE_TEAM_ID="${REST_INFO%%|*}"
+XCODE_TEAM_NAME="${REST_INFO#*|}"
 
-if [ -z "${SIGN_HASH}" ]; then
-  SIGN_HASH="$(security find-identity -p codesigning 2>/dev/null \
-    | sed -n 's/^[[:space:]]*[0-9]*) \([0-9A-F]\{40\}\) "Apple Development: .*/\1/p' \
-    | head -n 1 || true)"
+if [ -z "${TEAM_ID}" ] && [ -n "${XCODE_TEAM_ID}" ]; then
+  TEAM_ID="${XCODE_TEAM_ID}"
 fi
 
-if [ -z "${TEAM_ID}" ] && [ -n "${SIGN_HASH}" ]; then
+if [ -z "${TEAM_ID}" ]; then
   TEAM_ID="$(security find-certificate -c "Apple Development" -p 2>/dev/null \
     | openssl x509 -noout -subject 2>/dev/null \
     | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' \
     | head -n 1 || true)"
+fi
+
+if [ -z "${SIGN_HASH}" ]; then
+  if [ -n "${TEAM_ID}" ]; then
+    SIGN_HASH="$(security find-certificate -a -c "Apple Development" -Z -p 2>/dev/null \
+      | awk -v tid="${TEAM_ID}" '/SHA-1 hash:/{h=$3} /BEGIN CERT/,/END CERT/{c=c $0 "\n"} /END CERT/{cmd="printf %s \"" c "\" | openssl x509 -noout -subject 2>/dev/null"; cmd | getline subj; close(cmd); if (index(subj, "OU=" tid) > 0) {print h; exit}; c=""}' || true)"
+  fi
+  if [ -z "${SIGN_HASH}" ]; then
+    SIGN_HASH="$(security find-identity -p codesigning 2>/dev/null \
+      | sed -n 's/^[[:space:]]*[0-9]*) \([0-9A-F]\{40\}\) "Apple Development: .*/\1/p' \
+      | head -n 1 || true)"
+  fi
+fi
+
+if [ "${IS_FREE_TEAM}" = "1" ] && [ -n "${TEAM_ID}" ]; then
+  echo "[lunabridge] Note: Xcode currently caches Team ${TEAM_ID} (${XCODE_TEAM_NAME}) as isFreeProvisioningTeam=1 (Personal Team)."
 fi
 
 bundle_helpers() {
@@ -74,7 +123,7 @@ if [ "${LUNA_DEV_SIGN:-1}" != "0" ] && [ -n "${TEAM_ID}" ] && [ -n "${SIGN_HASH}
     codesign --force --preserve-metadata=entitlements --options runtime --sign "${SIGN_HASH}" "${APP_PATH}"
     SIGNED_OK=1
   else
-    echo "[lunabridge] Signed CMIOExtension provisioning failed (e.g. Apple still sees Team ${TEAM_ID} as a Personal Team). Falling back to ad-hoc LunaBridge.app without System Extension..."
+    echo "[lunabridge] Signed CMIOExtension provisioning failed for Team ${TEAM_ID} (Personal Team lacks System Extension capability). Refresh Xcode -> Settings -> Apple Accounts -> Download Manual Profiles after Apple confirms paid activation, then re-run: bash native/macos-vcam/build-vcam.sh --args --activate"
   fi
 fi
 

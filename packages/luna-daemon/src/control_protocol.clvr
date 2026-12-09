@@ -217,8 +217,10 @@ fun parseImageJson(body: &Bytes, fallback: &ImageSettings): ImageSettings {
         shutterSeconds = shutClamped,
         evTenths = evT,
         kelvin = jsonOptI32(v, "wbKelvin", fallback.kelvin),
+        filter = jsonOptI32(v, "filter", fallback.filter),
         colorMode = jsonOptI32(v, "colorMode", fallback.colorMode),
         sharpness = jsonOptI32(v, "sharpness", fallback.sharpness),
+        afMode = jsonOptI32(v, "afMode", fallback.afMode),
         metering = jsonOptI32(v, "metering", fallback.metering)
       )
     }
@@ -293,7 +295,9 @@ fun buildStatusJson(
   root = root.with("wbKelvin", jsonNum(link.image.kelvin.toF64()))
   root = root.with("ev", jsonNum(link.image.evTenths.toF64() / 10.0))
   root = root.with("colorMode", jsonNum(link.image.colorMode.toF64()))
+  root = root.with("filter", jsonNum(link.image.filter.toF64()))
   root = root.with("sharpness", jsonNum(link.image.sharpness.toF64()))
+  root = root.with("afMode", jsonNum(link.image.afMode.toF64()))
   root = root.with("metering", jsonNum(link.image.metering.toF64()))
   root = root.with("tracking", jsonBool(link.tracking))
   root = root.with("trackState", jsonNum(link.trackData.state.toF64()))

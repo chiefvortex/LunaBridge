@@ -118,6 +118,7 @@ fun CameraLinkState.connectAndStart(
   ignB = this.sendCommand(seq, CMD_GIMBAL_CONTROL, gimbalBackCenterBody())
   ignB = this.sendCommand(seq, CMD_GET_STORAGE, buildGetStorageBody(CARD_LOC_CAMERA_SD))
   ignB = this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, getZoomBody(FUNCTION_MODE_VIDEO))
+  ignB = this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, imageSettingsGetBody(FUNCTION_MODE_VIDEO))
   this = this.copy(liveStarted = okLive)
   okLive
 }

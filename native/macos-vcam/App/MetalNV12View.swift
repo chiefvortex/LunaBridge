@@ -4,13 +4,16 @@ import MetalKit
 struct MetalNV12View: NSViewRepresentable {
     let grade: PictureGrade
     let onTapNormalized: (Double, Double) -> Void
+    let onRenderedFPS: (Double) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(grade: grade, onTapNormalized: onTapNormalized) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(grade: grade, onTapNormalized: onTapNormalized, onRenderedFPS: onRenderedFPS)
+    }
 
     func makeNSView(context: Context) -> MTKView {
         let view = ClickableMTKView()
         view.device = MTLCreateSystemDefaultDevice()
-        view.preferredFramesPerSecond = 60
+        view.preferredFramesPerSecond = 30
         view.isPaused = false
         view.enableSetNeedsDisplay = false
         view.colorPixelFormat = .bgra8Unorm
@@ -51,6 +54,7 @@ struct MetalNV12View: NSViewRepresentable {
         private let reader = RingReader(shmName: "LunaBridgeFrames")
         private var nv12Scratch = Data()
         private let onTapNormalized: (Double, Double) -> Void
+        private let onRenderedFPS: (Double) -> Void
         var grade: PictureGrade
         private var queue: MTLCommandQueue?
         private var pipeline: MTLRenderPipelineState?
@@ -58,7 +62,8 @@ struct MetalNV12View: NSViewRepresentable {
         private var texUV: MTLTexture?
         private var texW = 0, texH = 0
         private var lastWrittenSeq: Int64 = -1
-        private var lastPacedStepTime: CFTimeInterval = 0
+        private var fpsWindowStart: CFTimeInterval = CACurrentMediaTime()
+        private var fpsFrameCount = 0
         private var smoothedGain: Float = 1.0
 
         private static let shaderSource = """
@@ -112,9 +117,10 @@ struct MetalNV12View: NSViewRepresentable {
         }
         """
 
-        init(grade: PictureGrade, onTapNormalized: @escaping (Double, Double) -> Void) {
+        init(grade: PictureGrade, onTapNormalized: @escaping (Double, Double) -> Void, onRenderedFPS: @escaping (Double) -> Void) {
             self.grade = grade
             self.onTapNormalized = onTapNormalized
+            self.onRenderedFPS = onRenderedFPS
         }
 
         func configure(device: MTLDevice?) {
@@ -181,11 +187,18 @@ struct MetalNV12View: NSViewRepresentable {
         func draw(in view: MTKView) {
             guard let device = view.device, let queue, let pipeline else { return }
 
-            let now = CACurrentMediaTime()
-            let stepDue = (lastPacedStepTime == 0) || (now - lastPacedStepTime >= (1.0 / 30.0) - 0.002)
-            if stepDue, let meta = reader.readPacedNV12(into: &nv12Scratch), meta.writeSeq != lastWrittenSeq {
-                lastPacedStepTime = now
+            if let meta = reader.readPacedNV12(into: &nv12Scratch), meta.writeSeq != lastWrittenSeq {
                 lastWrittenSeq = meta.writeSeq
+                fpsFrameCount += 1
+                let now = CACurrentMediaTime()
+                let elapsed = now - fpsWindowStart
+                if elapsed >= 0.9 {
+                    let measured = Double(fpsFrameCount) / elapsed
+                    fpsWindowStart = now
+                    fpsFrameCount = 0
+                    let report = onRenderedFPS
+                    DispatchQueue.main.async { report(measured) }
+                }
                 if texW != meta.width || texH != meta.height || texY == nil {
                     texW = meta.width; texH = meta.height
                     let yDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: texW, height: texH, mipmapped: false)

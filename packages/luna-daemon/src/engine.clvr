@@ -290,12 +290,43 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     val mode = parseCropModeJson(req.body)
     var dec = this.decoder.share()
     dec.stop(seq)
-    val (nextDec, nextCrop) = startDecoderForCrop(seq, this.config.decoderMode, mode)
+    val (decInit, nextCrop) = startDecoderForCrop(seq, this.config.decoderMode, mode)
+    var nextDec = decInit
     if (this.metrics.shmHandle != 0u64) { val _c = luna_shm_close(seq.next(), this.metrics.shmHandle, 1u64) }
     val nextShm = luna_shm_create(seq.next(), strToBytes(this.config.shmName), nextDec.width, nextDec.height, nextDec.width, RING_DEFAULT_SLOTS)
-    val nextNv12 = generateStubNv12Frame(nextDec.width, nextDec.height, 0u64)
-    val nextM = this.metrics.copy(shmHandle = nextShm, shmWriteSeq = 0u64)
-    val cfgS = this.config.share(); val linkC = this.link; val prsS = this.parser.share(); val pDet = this.parkedDetector; val rplS = this.replay.share(); val rFile = this.recordingFile.share(); val nNameS = this.nearbyName.share(); val nAddrS = this.nearbyAddr.share()
+    val rplS = this.replay.share()
+    var lastKeyIdx = 0u64
+    var foundKey = false
+    for (i in 0u64 until rplS.entries.len) {
+      if (rplS.entries[i].isKey) {
+        lastKeyIdx = i
+        foundKey = true
+      }
+    }
+    var nextNv12 = generateStubNv12Frame(nextDec.width, nextDec.height, 0u64)
+    var nextSeq = 0u64
+    var warmedOk = false
+    var warmedTs = 0u64
+    if (foundKey && rplS.entries.len - lastKeyIdx <= 120u64) {
+      for (i in lastKeyIdx until rplS.entries.len) {
+        val warmed = nextDec.decodeAccessUnit(seq, rplS.entries[i].au)
+        if (warmed != null) {
+          nextNv12 = warmed
+          warmedTs = rplS.entries[i].timestampMs
+          warmedOk = true
+        }
+      }
+    }
+    if (warmedOk && nextShm != 0u64) {
+      val wr = luna_shm_write_frame(seq.next(), nextShm, nextNv12, warmedTs, this.metrics.framesDecoded)
+      if (wr > 0u64) { nextSeq = wr }
+    }
+    var linkC = this.link
+    if (linkC.connected) {
+      val _kf = linkC.sendCommand(seq, CMD_STREAM_IFRAME, Bytes())
+    }
+    val nextM = this.metrics.copy(shmHandle = nextShm, shmWriteSeq = nextSeq)
+    val cfgS = this.config.share(); val prsS = this.parser.share(); val pDet = this.parkedDetector; val rFile = this.recordingFile.share(); val nNameS = this.nearbyName.share(); val nAddrS = this.nearbyAddr.share()
     this = DaemonEngine(cfgS, linkC, prsS, nextDec, pDet, rplS, rFile, nextNv12, nextM, nNameS, nAddrS, nextCrop)
     var obj = jsonObject()
     obj = obj.with("ok", jsonBool(true))
@@ -349,19 +380,18 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     val m = this.metrics
     val ts = luna_wall_ms(seq.next())
     if (!tr.enabled) {
-      val _c1 = link.sendCommand(seq, CMD_CANCEL_TRACKING, Bytes())
-      val _c2 = link.sendCommand(seq, CMD_CLOSE_TRACKING, Bytes())
+      val _c1 = link.sendCommand(seq, CMD_CLOSE_TRACKING, Bytes())
+      val _c2 = link.sendCommand(seq, CMD_CANCEL_TRACKING, Bytes())
       link = link.copy(tracking = false)
     } else {
       if (tr.hasClick) {
         val rect = compositionRect(tr.clickX, tr.clickY, COMP_MARKER_W, COMP_MARKER_H)
         val _t1 = link.sendCommand(seq, CMD_OPEN_TRACKING_WITH_RECT, trackOpenWithRectBody(rect.x.toF64(), rect.y.toF64(), rect.width.toF64(), rect.height.toF64(), ts))
-      } else {
-        val _t2 = link.sendCommand(seq, CMD_OPEN_TRACKING, trackOpenBody(FUNCTION_MODE_VIDEO))
-      }
-      if (tr.hasAnchor) {
+      } else if (tr.hasAnchor) {
         val pt = compositionAnchorPoint(tr.anchor)
-        val _t3 = link.sendCommand(seq, CMD_SET_PRESET_COMPOSITION, trackCompositionBody(pt.x, pt.y, COMP_MARKER_W, COMP_MARKER_H, ts))
+        val _t2 = link.sendCommand(seq, CMD_SET_PRESET_COMPOSITION, trackCompositionBody(pt.x, pt.y, COMP_MARKER_W, COMP_MARKER_H, ts))
+      } else {
+        val _t3 = link.sendCommand(seq, CMD_START_TRACK_AUTO_DETECT, Bytes())
       }
       link = link.copy(tracking = true)
     }
@@ -373,11 +403,11 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     var link = this.link
     val m = this.metrics
     if (link.tracking) {
-      val _c1 = link.sendCommand(seq, CMD_CANCEL_TRACKING, Bytes())
-      val _c2 = link.sendCommand(seq, CMD_CLOSE_TRACKING, Bytes())
+      val _c1 = link.sendCommand(seq, CMD_CLOSE_TRACKING, Bytes())
+      val _c2 = link.sendCommand(seq, CMD_CANCEL_TRACKING, Bytes())
       link = link.copy(tracking = false)
     } else {
-      val _t = link.sendCommand(seq, CMD_OPEN_TRACKING, trackOpenBody(FUNCTION_MODE_VIDEO))
+      val _t = link.sendCommand(seq, CMD_START_TRACK_AUTO_DETECT, Bytes())
       link = link.copy(tracking = true)
     }
     this.setState(link, m)

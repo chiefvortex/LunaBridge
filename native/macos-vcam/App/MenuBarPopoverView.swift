@@ -6,8 +6,9 @@ struct MenuBarPopoverView: View {
 
     private var statusHeadline: String {
         if store.isConnected {
+            let fpsStr = String(format: "%.1f FPS", store.displayFPS)
             let bat = store.status?.batteryPct ?? -1
-            return bat >= 0 ? "Live · \(store.liveFPS) FPS · \(bat)%" : "Live · \(store.liveFPS) FPS"
+            return bat >= 0 ? "Live · \(fpsStr) · \(bat)%" : "Live · \(fpsStr)"
         }
         if store.isNearby {
             return "Nearby · \(store.status?.nearbyName ?? "Luna Ultra")"
@@ -16,7 +17,7 @@ struct MenuBarPopoverView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Circle()
                     .fill(store.isConnected ? LunaTheme.Colors.live : (store.isNearby ? LunaTheme.Colors.accent : .secondary))
@@ -26,7 +27,7 @@ struct MenuBarPopoverView: View {
                         .font(.headline)
                         .lineLimit(1)
                     Text(statusHeadline)
-                        .font(.subheadline)
+                        .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -36,7 +37,8 @@ struct MenuBarPopoverView: View {
             Button {
                 store.toggleConnection()
             } label: {
-                Label(store.isConnected ? "Disconnect Camera" : (store.isNearby ? "Connect Nearby Camera" : "Connect Camera"), systemImage: store.isConnected ? "bolt.horizontal.fill" : "bolt.horizontal")
+                Label(store.isConnected ? "Disconnect" : (store.isNearby ? "Connect Nearby" : "Wake & Connect"),
+                      systemImage: store.isConnected ? "bolt.horizontal.fill" : "bolt.horizontal")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
@@ -45,54 +47,36 @@ struct MenuBarPopoverView: View {
             .disabled(store.isBusy)
 
             HStack(spacing: 8) {
-                Button("Center", systemImage: "scope") { store.centerGimbal() }
-                    .buttonStyle(.bordered)
-                    .disabled(!store.isConnected)
-                Button(store.status?.tracking == true ? "Tracking" : "Track", systemImage: "person.crop.rectangle") { store.toggleTracking() }
-                    .buttonStyle(.bordered)
-                    .tint(store.status?.tracking == true ? LunaTheme.Colors.live : nil)
-                    .disabled(!store.isConnected)
+                Button(store.status?.tracking == true ? "Tracking" : "Track", systemImage: "person.crop.rectangle") {
+                    store.toggleTracking()
+                }
+                .buttonStyle(.bordered)
+                .tint(store.status?.tracking == true ? LunaTheme.Colors.live : nil)
+                .disabled(!store.isConnected)
+
                 Menu {
-                    Button("4:3 · 960p Native") { store.setCrop("4:3") }
-                    Button("16:9 · 720p HD") { store.setCrop("16:9") }
-                    Button("16:9 · 1080p FHD") { store.setCrop("1080p") }
-                    Button("1:1 · Square") { store.setCrop("1:1") }
-                    Button("9:16 · Vertical") { store.setCrop("9:16") }
+                    Button("AF-C Continuous") { store.setAfMode(3) }
+                    Button("Showcase Close-Up") { store.setAfMode(6) }
+                    Button("AF-S Single") { store.setAfMode(1) }
+                    Divider()
+                    Button("Snap Focus") { store.triggerRefocus() }
                 } label: {
-                    Label(store.cropMode, systemImage: "aspectratio")
+                    Label(store.afLabel(), systemImage: "viewfinder")
+                }
+                .menuStyle(.borderedButton)
+                .disabled(!store.isConnected)
+
+                Menu {
+                    Button("4:3 · 960p") { store.setCrop("4:3") }
+                    Button("16:9 · 720p") { store.setCrop("16:9") }
+                    Button("1080p FHD") { store.setCrop("1080p") }
+                    Button("1:1 Square") { store.setCrop("1:1") }
+                    Button("9:16 Vertical") { store.setCrop("9:16") }
+                } label: {
+                    Text(store.cropMode).font(.caption.monospaced().bold())
                 }
                 .menuStyle(.borderedButton)
                 .fixedSize()
-            }
-            .labelStyle(.titleAndIcon)
-
-            HStack(spacing: 8) {
-                Button(store.lightingLocked ? "Fixed Light" : "Auto Light", systemImage: store.lightingLocked ? "lock.fill" : "sparkles") {
-                    store.setLightingLocked(!store.lightingLocked)
-                }
-                .buttonStyle(.bordered)
-                .tint(store.lightingLocked ? LunaTheme.Colors.accent : nil)
-                .disabled(!store.isConnected)
-
-                Button(store.grade.mirrorHorizontal ? "Mirrored" : "Mirror", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                    store.grade.mirrorHorizontal.toggle()
-                }
-                .buttonStyle(.bordered)
-                .tint(store.grade.mirrorHorizontal ? LunaTheme.Colors.accent : nil)
-            }
-
-            if !store.vcamActive {
-                Button {
-                    store.activateVirtualCamera()
-                } label: {
-                    Label("Enable macOS Virtual Camera", systemImage: "video.badge.checkmark")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            } else {
-                Label(store.vcamStateLabel, systemImage: "checkmark.seal.fill")
-                    .font(.footnote)
-                    .foregroundStyle(LunaTheme.Colors.live)
             }
 
             Divider()

@@ -26,12 +26,11 @@ struct PictureGrade: Equatable, Codable {
     var warmth: Float = 0.0          // -0.50 ... +0.50
     var tint: Float = 0.0            // -0.50 ... +0.50
     var sharpness: Float = 0.15      // 0.00 ... 1.00
-    var smoothLighting: Bool = true
+    var smoothLighting: Bool = false
     var mirrorHorizontal: Bool = false
 
     static let natural = PictureGrade()
     static let studio = PictureGrade(exposure: 0.12, contrast: 1.08, saturation: 1.06, warmth: 0.04, tint: 0.0, sharpness: 0.25, smoothLighting: true, mirrorHorizontal: false)
-    static let cinema = PictureGrade(exposure: -0.05, contrast: 1.18, saturation: 0.92, warmth: 0.10, tint: -0.02, sharpness: 0.18, smoothLighting: true, mirrorHorizontal: false)
-    static let vivid = PictureGrade(exposure: 0.05, contrast: 1.15, saturation: 1.32, warmth: 0.03, tint: 0.0, sharpness: 0.30, smoothLighting: true, mirrorHorizontal: false)
+    static let cinema = PictureGrade(exposure: -0.05, contrast: 1.18, saturation: 0.92, warmth: 0.10, tint: -0.02, sharpness: 0.18, smoothLighting: false, mirrorHorizontal: false)
     static let flat = PictureGrade(exposure: 0.0, contrast: 0.84, saturation: 0.72, warmth: 0.0, tint: 0.0, sharpness: 0.0, smoothLighting: false, mirrorHorizontal: false)
 }

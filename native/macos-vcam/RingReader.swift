@@ -65,7 +65,7 @@ public final class RingReader {
         readFrame(into: &buffer, paced: false, targetBuffer: 0, maxLag: 0)
     }
 
-    public func readPacedNV12(into buffer: inout Data, targetBuffer: Int = 4, maxLag: Int = 9) -> FrameMetadata? {
+    public func readPacedNV12(into buffer: inout Data, targetBuffer: Int = 2, maxLag: Int = 5) -> FrameMetadata? {
         readFrame(into: &buffer, paced: true, targetBuffer: targetBuffer, maxLag: maxLag)
     }
 
@@ -100,8 +100,10 @@ public final class RingReader {
                 let safeBuf = min(targetBuffer, max(1, safeLag - 1))
                 if lastSeq == 0 {
                     lastSeq = max(0, seq1 - Int64(safeBuf) - 1)
-                } else if seq1 - lastSeq > Int64(safeLag) {
+                } else if seq1 - lastSeq >= Int64(slots - 1) {
                     lastSeq = seq1 - Int64(safeBuf) - 1
+                } else if seq1 - lastSeq > Int64(safeLag) {
+                    lastSeq += 1
                 }
                 if seq1 <= lastSeq {
                     idlePolls += 1; if idlePolls > 90 { idlePolls = 0; closeMapping() }

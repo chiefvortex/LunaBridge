@@ -43,8 +43,10 @@ fun main(io: Io) {
   val crop43 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"4:3\"}"))
   assertTrue(err, crop43.statusCode == 200u32 && eng.decoder.width == 1280u32 && eng.decoder.height == 960u32, b"/api/crop 4:3 failed")
 
-  val imgResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/image", "", b"{\"aeMode\":3,\"iso\":400,\"shutter\":0.0166,\"wbKelvin\":5400,\"ev\":0.5,\"colorMode\":2,\"sharpness\":2,\"metering\":1}"))
-  assertTrue(err, imgResp.statusCode == 200u32 && eng.link.image.program == 3i32 && eng.link.image.iso == 400i32 && eng.link.image.colorMode == 2i32, b"/api/image failed")
+  val imgResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/image", "", b"{\"aeMode\":3,\"iso\":400,\"shutter\":0.0166,\"wbKelvin\":5400,\"ev\":0.5,\"colorMode\":2,\"sharpness\":2,\"afMode\":6,\"metering\":1}"))
+  assertTrue(err, imgResp.statusCode == 200u32 && eng.link.image.program == 3i32 && eng.link.image.iso == 400i32 && eng.link.image.colorMode == 2i32 && eng.link.image.afMode == 6i32, b"/api/image failed")
+  val stAfter = eng.handleHttp(seq, rng, HttpRequest("GET", "/api/status", "", Bytes()))
+  assertTrue(err, findBytes(stAfter.body, b"\"afMode\":6", 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"/api/status afMode missing")
 
   val replayResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
   assertTrue(err, replayResp.statusCode == 200u32, b"/api/replay/save failed")

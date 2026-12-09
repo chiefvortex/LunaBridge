@@ -46,10 +46,10 @@ data TrackData(val ok: Bool, val timestamp: U64, val state: U64, val result: U64
 data TrackReport(val ok: Bool, val state: U64, val endReason: U64, val detectCountdown: U64, val detectCount: U64)
 
 fun TrackData.isTracking(&this): Bool =
-  this.ok && (this.state == TRACK_STATE_ACTIVE || this.state == TRACK_STATE_RECOVERING)
+  this.ok && (this.state == TRACK_STATE_START || this.state == TRACK_STATE_ACTIVE || this.state == TRACK_STATE_RECOVERING || this.state == TRACK_STATE_DETECTING)
 
 fun TrackReport.isTracking(&this): Bool =
-  this.ok && (this.state == TRACK_STATE_ACTIVE || this.state == TRACK_STATE_RECOVERING)
+  this.ok && (this.state == TRACK_STATE_START || this.state == TRACK_STATE_ACTIVE || this.state == TRACK_STATE_RECOVERING || this.state == TRACK_STATE_DETECTING)
 
 fun TrackRect.isEmpty(&this): Bool = !this.ok || this.width <= 0.0f32 || this.height <= 0.0f32
 
