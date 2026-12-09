@@ -1,0 +1,16 @@
+LunaBridge (macOS & Linux CleverLang Rewrite)
+Copyright 2026 LunaBridge Open-Source Contributors
+
+This product includes software originally developed by:
+- Stefan Rautenbach (CaptRauti/LunaBridge) — https://github.com/CaptRauti/LunaBridge
+  Licensed under the Apache License, Version 2.0.
+
+Protocol & Ecosystem Acknowledgments:
+- diamondfsd/luna-ai-cut
+- erik-sutton95/OpenInstaCine
+- Ripwords/insta360-luna-ultra-desktop
+- iliakonnov/insta360-nas
+
+Cryptographic Primitives (`packages/luna-crypto/src/{field,ec,aead}`):
+- Vendored from CleverLang / clever-tls13 standard cryptographic library
+  Licensed under the Apache License v2.0 with LLVM Exceptions.

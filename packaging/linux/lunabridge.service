@@ -1,0 +1,13 @@
+[Unit]
+Description=LunaBridge Wireless Camera Bridge Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/lunabridge-daemon --http-host 127.0.0.1 --http-port 8421 --decoder auto --v4l2 /dev/video10 --webui /usr/local/share/lunabridge/index.html
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
