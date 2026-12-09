@@ -72,8 +72,14 @@ final class VtHevcDecoder {
         formatDesc = validDesc
 
         var record = VTDecompressionOutputCallbackRecord(decompressionOutputCallback: Self.outputCallback, decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque())
+        let spec: [String: Any] = [kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder as String: kCFBooleanTrue as Any]
         let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
-        return VTDecompressionSessionCreate(allocator: kCFAllocatorDefault, formatDescription: validDesc, decoderSpecification: nil, imageBufferAttributes: attrs as CFDictionary, outputCallback: &record, decompressionSessionOut: &session) == noErr
+        guard VTDecompressionSessionCreate(allocator: kCFAllocatorDefault, formatDescription: validDesc, decoderSpecification: spec as CFDictionary, imageBufferAttributes: attrs as CFDictionary, outputCallback: &record, decompressionSessionOut: &session) == noErr,
+              let created = session else {
+            return false
+        }
+        VTSessionSetProperty(created, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
+        return true
     }
 
     private func ensureScaledBuffer() -> CVPixelBuffer? {

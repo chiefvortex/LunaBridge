@@ -170,10 +170,14 @@ fun parseZoomJson(body: &Bytes): ZoomCmdInput {
 fun parseCropModeJson(body: &Bytes): String {
   val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
   when (pr) {
-    is Err -> "16:9"
+    is Err -> "4:3"
     is Ok -> {
-      val m = jsonOptStr(pr.value.share(), "mode", "16:9")
-      if (m == "4:3" || m == "native") { "4:3" } else { "16:9" }
+      val m = jsonOptStr(pr.value.share(), "mode", "4:3")
+      if (m == "4:3" || m == "native") { "4:3" }
+      else if (m == "1080p") { "1080p" }
+      else if (m == "1:1") { "1:1" }
+      else if (m == "9:16") { "9:16" }
+      else { "16:9" }
     }
   }
 }
@@ -205,7 +209,18 @@ fun parseImageJson(body: &Bytes, fallback: &ImageSettings): ImageSettings {
       val v = pr.value.share()
       val evNew = jsonOptF64(v, "ev", fallback.evTenths.toF64() / 10.0)
       val evT = if (evNew == evNew && evNew > -10.0 && evNew < 10.0) { (evNew * 10.0).truncI64().truncI32() } else { fallback.evTenths }
-      fallback.copy(program = jsonOptI32(v, "aeMode", fallback.program), evTenths = evT, kelvin = jsonOptI32(v, "wbKelvin", fallback.kelvin))
+      val shutNew = jsonOptF64(v, "shutter", fallback.shutterSeconds)
+      val shutClamped = if (shutNew == shutNew && shutNew >= 0.0 && shutNew <= 30.0) { shutNew } else { fallback.shutterSeconds }
+      fallback.copy(
+        program = jsonOptI32(v, "aeMode", fallback.program),
+        iso = jsonOptI32(v, "iso", fallback.iso),
+        shutterSeconds = shutClamped,
+        evTenths = evT,
+        kelvin = jsonOptI32(v, "wbKelvin", fallback.kelvin),
+        colorMode = jsonOptI32(v, "colorMode", fallback.colorMode),
+        sharpness = jsonOptI32(v, "sharpness", fallback.sharpness),
+        metering = jsonOptI32(v, "metering", fallback.metering)
+      )
     }
   }
 }
@@ -273,9 +288,16 @@ fun buildStatusJson(
   root = root.with("zoom", jsonNum(link.zoom))
   root = root.with("isTele", jsonBool(link.isTeleLens))
   root = root.with("aeMode", jsonNum(link.image.program.toF64()))
+  root = root.with("iso", jsonNum(link.image.iso.toF64()))
+  root = root.with("shutter", jsonNum(link.image.shutterSeconds))
   root = root.with("wbKelvin", jsonNum(link.image.kelvin.toF64()))
   root = root.with("ev", jsonNum(link.image.evTenths.toF64() / 10.0))
+  root = root.with("colorMode", jsonNum(link.image.colorMode.toF64()))
+  root = root.with("sharpness", jsonNum(link.image.sharpness.toF64()))
+  root = root.with("metering", jsonNum(link.image.metering.toF64()))
   root = root.with("tracking", jsonBool(link.tracking))
+  root = root.with("trackState", jsonNum(link.trackData.state.toF64()))
+  root = root.with("trackCandidates", jsonNum(link.trackData.candidates.toF64()))
   root = root.with("trackBox", boxObj)
   val txt = root.stringify()
   strToBytes(txt)

@@ -76,16 +76,16 @@ private final class LoopbackFrameClient {
 final class LunaStreamSource: NSObject, CMIOExtensionStreamSource {
     private(set) var stream: CMIOExtensionStream!
     private let device: CMIOExtensionDevice
-    private let format: CMIOExtensionStreamFormat
+    private let streamFormats: [CMIOExtensionStreamFormat]
 
-    init(name: String, streamID: UUID, format: CMIOExtensionStreamFormat, device: CMIOExtensionDevice) {
+    init(name: String, streamID: UUID, formats: [CMIOExtensionStreamFormat], device: CMIOExtensionDevice) {
         self.device = device
-        self.format = format
+        self.streamFormats = formats
         super.init()
         self.stream = CMIOExtensionStream(localizedName: name, streamID: streamID, direction: .source, clockType: .hostTime, source: self)
     }
 
-    var formats: [CMIOExtensionStreamFormat] { [format] }
+    var formats: [CMIOExtensionStreamFormat] { streamFormats }
     var availableProperties: Set<CMIOExtensionProperty> { [.streamActiveFormatIndex, .streamFrameDuration] }
     func streamProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionStreamProperties {
         let p = CMIOExtensionStreamProperties(dictionary: [:])
@@ -120,9 +120,17 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     init(localizedName: String) {
         super.init()
         device = CMIOExtensionDevice(localizedName: localizedName, deviceID: UUID(uuidString: "7B10B4A1-8E4E-42B7-A61A-4F0F2B901101")!, legacyDeviceID: nil, source: self)
-        CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, width: Int32(width), height: Int32(height), extensions: nil, formatDescriptionOut: &formatDesc)
-        let fmt = CMIOExtensionStreamFormat(formatDescription: formatDesc, maxFrameDuration: CMTime(value: 1, timescale: 30), minFrameDuration: CMTime(value: 1, timescale: 60), validFrameDurations: nil)
-        streamSource = LunaStreamSource(name: "LunaBridge Video", streamID: UUID(uuidString: "7B10B4A1-8E4E-42B7-A61A-4F0F2B901102")!, format: fmt, device: device)
+        let dims: [(Int32, Int32)] = [(1280, 960), (1280, 720), (1920, 1080), (960, 960), (720, 1280)]
+        var allFormats: [CMIOExtensionStreamFormat] = []
+        for (dw, dh) in dims {
+            var fd: CMVideoFormatDescription?
+            CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, width: dw, height: dh, extensions: nil, formatDescriptionOut: &fd)
+            if let fd {
+                if formatDesc == nil { formatDesc = fd }
+                allFormats.append(CMIOExtensionStreamFormat(formatDescription: fd, maxFrameDuration: CMTime(value: 1, timescale: 30), minFrameDuration: CMTime(value: 1, timescale: 60), validFrameDurations: nil))
+            }
+        }
+        streamSource = LunaStreamSource(name: "LunaBridge Video", streamID: UUID(uuidString: "7B10B4A1-8E4E-42B7-A61A-4F0F2B901102")!, formats: allFormats, device: device)
         try? device.addStream(streamSource.stream)
     }
 

@@ -81,13 +81,22 @@ fun DaemonEngine.setState(&mut this, link: CameraLinkState, metrics: EngineMetri
 }
 
 private fun startDecoderForCrop(seq: &mut SeqGen, mode: DecoderMode, cropMode: &String): (FfmpegDecoder, String) {
-  val isNative = cropMode == "4:3" || cropMode == "native"
-  val w = 1280u32
-  val h = if (isNative) { 960u32 } else { 720u32 }
-  val cropArg = if (isNative) { "native" } else { "trim" }
+  var w = 1280u32
+  var h = 720u32
+  var cropArg = "trim"
+  var canonical = "16:9"
+  if (cropMode == "4:3" || cropMode == "native") {
+    w = 1280u32; h = 960u32; cropArg = "native"; canonical = "4:3"
+  } else if (cropMode == "1080p") {
+    w = 1920u32; h = 1080u32; cropArg = "trim"; canonical = "1080p"
+  } else if (cropMode == "1:1") {
+    w = 960u32; h = 960u32; cropArg = "trim"; canonical = "1:1"
+  } else if (cropMode == "9:16") {
+    w = 720u32; h = 1280u32; cropArg = "trim"; canonical = "9:16"
+  }
   val opts = videoPipelineDefault().copy(targetWidth = w, targetHeight = h)
   val dec = decoderStartWithCrop(seq, mode, opts, cropArg)
-  (dec, if (isNative) { "4:3" } else { "16:9" })
+  (dec, canonical)
 }
 
 private fun findCameraIfIndex(seq: &mut SeqGen, wifiIf: &String, fallbackIdx: U64, preferSubnetOnly: Bool): U64 {

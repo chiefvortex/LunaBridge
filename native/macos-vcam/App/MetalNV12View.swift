@@ -2,9 +2,10 @@ import SwiftUI
 import MetalKit
 
 struct MetalNV12View: NSViewRepresentable {
+    let grade: PictureGrade
     let onTapNormalized: (Double, Double) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onTapNormalized: onTapNormalized) }
+    func makeCoordinator() -> Coordinator { Coordinator(grade: grade, onTapNormalized: onTapNormalized) }
 
     func makeNSView(context: Context) -> MTKView {
         let view = ClickableMTKView()
@@ -22,7 +23,9 @@ struct MetalNV12View: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: MTKView, context: Context) {}
+    func updateNSView(_ nsView: MTKView, context: Context) {
+        context.coordinator.grade = grade
+    }
 
     final class ClickableMTKView: MTKView {
         var onClick: ((CGPoint, CGSize) -> Void)?
@@ -32,10 +35,23 @@ struct MetalNV12View: NSViewRepresentable {
         }
     }
 
+    private struct GradeUniforms {
+        var smoothGain: Float
+        var exposure: Float
+        var contrast: Float
+        var saturation: Float
+        var warmth: Float
+        var tint: Float
+        var sharpness: Float
+        var mirror: Float
+        var texelSize: SIMD2<Float>
+    }
+
     final class Coordinator: NSObject, MTKViewDelegate {
         private let reader = RingReader(shmName: "LunaBridgeFrames")
         private var nv12Scratch = Data()
         private let onTapNormalized: (Double, Double) -> Void
+        var grade: PictureGrade
         private var queue: MTLCommandQueue?
         private var pipeline: MTLRenderPipelineState?
         private var texY: MTLTexture?
@@ -43,26 +59,63 @@ struct MetalNV12View: NSViewRepresentable {
         private var texW = 0, texH = 0
         private var lastWrittenSeq: Int64 = -1
         private var lastPacedStepTime: CFTimeInterval = 0
+        private var smoothedGain: Float = 1.0
 
         private static let shaderSource = """
         #include <metal_stdlib>
         using namespace metal;
+        struct GradeUniforms {
+            float smoothGain;
+            float exposure;
+            float contrast;
+            float saturation;
+            float warmth;
+            float tint;
+            float sharpness;
+            float mirror;
+            float2 texelSize;
+        };
         struct VOut { float4 pos [[position]]; float2 uv; };
-        vertex VOut vsMain(uint vid [[vertex_id]], constant float2 &scale [[buffer(0)]]) {
+        vertex VOut vsMain(uint vid [[vertex_id]], constant float2 &scale [[buffer(0)]], constant GradeUniforms &u [[buffer(1)]]) {
             const float2 pos[4] = { {-1,-1}, {1,-1}, {-1,1}, {1,1} };
             const float2 uv[4]  = { {0,1}, {1,1}, {0,0}, {1,0} };
-            VOut o; o.pos = float4(pos[vid] * scale, 0.0, 1.0); o.uv = uv[vid]; return o;
+            VOut o;
+            o.pos = float4(pos[vid] * scale, 0.0, 1.0);
+            float ux = u.mirror > 0.5 ? (1.0 - uv[vid].x) : uv[vid].x;
+            o.uv = float2(ux, uv[vid].y);
+            return o;
         }
-        fragment float4 fsMain(VOut in [[stage_in]], texture2d<float> yT [[texture(0)]], texture2d<float> uvT [[texture(1)]]) {
+        fragment float4 fsMain(VOut in [[stage_in]], texture2d<float> yT [[texture(0)]], texture2d<float> uvT [[texture(1)]], constant GradeUniforms &u [[buffer(0)]]) {
             constexpr sampler s(filter::linear, address::clamp_to_edge);
-            float y = (yT.sample(s, in.uv).r - 0.062745) * 1.164383;
+            float yRaw = yT.sample(s, in.uv).r;
+            if (u.sharpness > 0.005) {
+                float2 d = u.texelSize;
+                float yAvg = 0.25 * (
+                    yT.sample(s, in.uv + float2(d.x, 0.0)).r +
+                    yT.sample(s, in.uv - float2(d.x, 0.0)).r +
+                    yT.sample(s, in.uv + float2(0.0, d.y)).r +
+                    yT.sample(s, in.uv - float2(0.0, d.y)).r
+                );
+                yRaw = clamp(yRaw + (yRaw - yAvg) * (u.sharpness * 1.4), 0.0, 1.0);
+            }
+            float y = (yRaw - 0.062745) * 1.164383;
             float2 uv = uvT.sample(s, in.uv).rg - float2(0.501961);
             float3 rgb = float3(y + 1.79274 * uv.y, y - 0.21325 * uv.x - 0.53291 * uv.y, y + 2.11240 * uv.x);
+            rgb *= u.smoothGain * exp2(u.exposure);
+            rgb.r *= (1.0 + u.warmth * 0.28 + u.tint * 0.10);
+            rgb.g *= (1.0 - u.tint * 0.18);
+            rgb.b *= (1.0 - u.warmth * 0.28 + u.tint * 0.10);
+            rgb = (rgb - 0.5) * u.contrast + 0.5;
+            float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+            rgb = mix(float3(luma), rgb, u.saturation);
             return float4(saturate(rgb), 1.0);
         }
         """
 
-        init(onTapNormalized: @escaping (Double, Double) -> Void) { self.onTapNormalized = onTapNormalized }
+        init(grade: PictureGrade, onTapNormalized: @escaping (Double, Double) -> Void) {
+            self.grade = grade
+            self.onTapNormalized = onTapNormalized
+        }
 
         func configure(device: MTLDevice?) {
             guard let device, let lib = try? device.makeLibrary(source: Self.shaderSource, options: nil) else { return }
@@ -88,12 +141,42 @@ struct MetalNV12View: NSViewRepresentable {
             let s = aspectScale(viewSize: viewSize)
             let renderedW = viewSize.width * CGFloat(s.x), renderedH = viewSize.height * CGFloat(s.y)
             let originX = (viewSize.width - renderedW) / 2.0, originY = (viewSize.height - renderedH) / 2.0
-            let nx = min(max(Double((point.x - originX) / renderedW), 0.0), 1.0)
+            var nx = min(max(Double((point.x - originX) / renderedW), 0.0), 1.0)
+            if grade.mirrorHorizontal { nx = 1.0 - nx }
             let ny = min(max(Double(1.0 - (point.y - originY) / renderedH), 0.0), 1.0)
             onTapNormalized(nx, ny)
         }
 
         func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+        private func updateSmoothGain(w: Int, h: Int, stride: Int) {
+            guard grade.smoothLighting, w >= 16, h >= 12 else {
+                smoothedGain = 1.0
+                return
+            }
+            let stepX = max(w / 16, 1)
+            let stepY = max(h / 12, 1)
+            var sum = 0
+            var count = 0
+            nv12Scratch.withUnsafeBytes { raw in
+                guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                var y = stepY / 2
+                while y < h {
+                    let row = ptr.advanced(by: y * stride)
+                    var x = stepX / 2
+                    while x < w {
+                        sum += Int(row[x])
+                        count += 1
+                        x += stepX
+                    }
+                    y += stepY
+                }
+            }
+            guard count > 0 else { return }
+            let avgY = Float(sum) / (Float(count) * 255.0)
+            let desired = min(max(0.48 / max(avgY, 0.16), 0.80), 1.25)
+            smoothedGain = smoothedGain * 0.96 + desired * 0.04
+        }
 
         func draw(in view: MTKView) {
             guard let device = view.device, let queue, let pipeline else { return }
@@ -112,6 +195,7 @@ struct MetalNV12View: NSViewRepresentable {
                     texUV = device.makeTexture(descriptor: uvDesc)
                 }
                 let w = texW, h = texH, stride = meta.stride, yBytes = stride * h
+                updateSmoothGain(w: w, h: h, stride: stride)
                 nv12Scratch.withUnsafeBytes { raw in
                     guard let base = raw.baseAddress else { return }
                     texY?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: stride)
@@ -123,10 +207,23 @@ struct MetalNV12View: NSViewRepresentable {
                   let cmd = queue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else { return }
             if let texY, let texUV {
                 var sc = aspectScale(viewSize: view.drawableSize)
+                var u = GradeUniforms(
+                    smoothGain: grade.smoothLighting ? smoothedGain : 1.0,
+                    exposure: grade.exposure,
+                    contrast: grade.contrast,
+                    saturation: grade.saturation,
+                    warmth: grade.warmth,
+                    tint: grade.tint,
+                    sharpness: grade.sharpness,
+                    mirror: grade.mirrorHorizontal ? 1.0 : 0.0,
+                    texelSize: SIMD2<Float>(1.0 / Float(max(texW, 1)), 1.0 / Float(max(texH, 1)))
+                )
                 enc.setRenderPipelineState(pipeline)
                 enc.setVertexBytes(&sc, length: MemoryLayout<SIMD2<Float>>.size, index: 0)
+                enc.setVertexBytes(&u, length: MemoryLayout<GradeUniforms>.size, index: 1)
                 enc.setFragmentTexture(texY, index: 0)
                 enc.setFragmentTexture(texUV, index: 1)
+                enc.setFragmentBytes(&u, length: MemoryLayout<GradeUniforms>.size, index: 0)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
             enc.endEncoding()

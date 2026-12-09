@@ -33,31 +33,67 @@ struct CameraStatus: Decodable {
     let zoom: Double
     let isTele: Bool
     let aeMode: Int
+    let iso: Int?
+    let shutter: Double?
     let wbKelvin: Int
     let ev: Double
+    let colorMode: Int?
+    let sharpness: Int?
+    let metering: Int?
     let tracking: Bool
+    let trackState: Int?
+    let trackCandidates: Int?
     let trackBox: TrackBox?
+}
+
+struct AppBanner: Equatable {
+    enum Severity { case info, warning, error }
+    enum ActionKind { case restartDaemon, reconnect, activateVCam }
+
+    let key: String
+    let severity: Severity
+    let message: String
+    let actionLabel: String?
+    let actionKind: ActionKind?
 }
 
 @Observable
 @MainActor
 final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     private let baseURL = URL(string: "http://127.0.0.1:8421")!
+    private let gradeStorageKey = "lunabridge.pictureGrade"
     private var extensionID: String { (Bundle.main.bundleIdentifier ?? "org.lunabridge.vcam") + ".camera" }
     private var daemonProcess: Process?
     private var pollTask: Task<Void, Never>?
+    private var editGraceTask: Task<Void, Never>?
+    private var offlinePolls = 0
+    private var stallPolls = 0
+    private var dismissedBannerKeys: Set<String> = []
+    private var healthBanner: AppBanner?
+    private var transientBanner: AppBanner?
 
     var status: CameraStatus?
     var daemonReachable = false
     var isBusy = false
+    var isEditingControls = false
     var isPinnedOnTop = false
     var showInspector = false
     var cropMode = "4:3"
     var zoomValue = 1.0
     var isTele = false
     var aeMode = 0
+    var wbAuto = true
     var wbKelvin = 5200.0
     var evValue = 0.0
+    var isoValue = 400
+    var shutterDenom = 60
+    var cameraColorMode = 1
+    var cameraSharpness = 1
+    var meteringMode = 0
+    var trackAnchor = 4
+    var grade: PictureGrade = .natural {
+        didSet { saveGrade() }
+    }
     var toastMessage: String?
     var vcamStateLabel = "Virtual Camera: Not activated"
     var vcamActive = false
@@ -65,8 +101,46 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     var isConnected: Bool { status?.connected ?? false }
     var isNearby: Bool { status?.nearby ?? false }
     var liveFPS: Int { status?.fps ?? 0 }
-    var streamWidth: Int { status?.width ?? (cropMode == "4:3" ? 1280 : 1280) }
-    var streamHeight: Int { status?.height ?? (cropMode == "4:3" ? 960 : 720) }
+    var lightingLocked: Bool { aeMode == 3 && !wbAuto }
+    var activeBanner: AppBanner? { transientBanner ?? healthBanner }
+
+    var streamWidth: Int {
+        if let w = status?.width, w > 0 { return w }
+        switch cropMode {
+        case "1080p": return 1920
+        case "1:1": return 960
+        case "9:16": return 720
+        default: return 1280
+        }
+    }
+
+    var streamHeight: Int {
+        if let h = status?.height, h > 0 { return h }
+        switch cropMode {
+        case "16:9": return 720
+        case "1080p": return 1080
+        case "1:1": return 960
+        case "9:16": return 1280
+        default: return 960
+        }
+    }
+
+    override init() {
+        super.init()
+        loadGrade()
+    }
+
+    private func loadGrade() {
+        guard let data = UserDefaults.standard.data(forKey: gradeStorageKey),
+              let saved = try? JSONDecoder().decode(PictureGrade.self, from: data) else { return }
+        grade = saved
+    }
+
+    private func saveGrade() {
+        if let data = try? JSONEncoder().encode(grade) {
+            UserDefaults.standard.set(data, forKey: gradeStorageKey)
+        }
+    }
 
     func start() {
         guard pollTask == nil else { return }
@@ -86,9 +160,34 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     func shutdown() {
         pollTask?.cancel()
         pollTask = nil
+        editGraceTask?.cancel()
+        editGraceTask = nil
         if let proc = daemonProcess, proc.isRunning {
             Task { _ = try? await postJSON("api/shutdown", body: "{}") }
         }
+    }
+
+    func beginEditingControls() {
+        editGraceTask?.cancel()
+        isEditingControls = true
+    }
+
+    func endEditingControls() {
+        editGraceTask?.cancel()
+        editGraceTask = Task {
+            try? await Task.sleep(for: .milliseconds(1200))
+            if !Task.isCancelled { isEditingControls = false }
+        }
+    }
+
+    func restartDaemon() {
+        dismissedBannerKeys.remove("daemon_offline")
+        offlinePolls = 0
+        if let proc = daemonProcess, proc.isRunning {
+            proc.terminate()
+            daemonProcess = nil
+        }
+        ensureDaemonRunning()
     }
 
     private func ensureDaemonRunning() {
@@ -119,7 +218,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
                 try p.run()
                 daemonProcess = p
             } catch {
-                toast("Failed to start daemon: \(error.localizedDescription)")
+                showBanner(AppBanner(key: "daemon_spawn_err", severity: .error, message: "Failed to start daemon: \(error.localizedDescription)", actionLabel: "Retry", actionKind: .restartDaemon))
             }
         }
     }
@@ -139,20 +238,125 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     func fetchStatus() async {
         do {
             let (data, resp) = try await URLSession.shared.data(from: baseURL.appendingPathComponent("api/status"))
-            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { daemonReachable = false; return }
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                markOfflinePoll()
+                return
+            }
             let decoded = try JSONDecoder().decode(CameraStatus.self, from: data)
             daemonReachable = true
+            offlinePolls = 0
+            dismissedBannerKeys.remove("daemon_offline")
             status = decoded
-            if !isBusy {
+            if decoded.connected && transientBanner?.key == "connect_failed" {
+                transientBanner = nil
+            }
+            if !isBusy && !isEditingControls {
                 cropMode = decoded.cropMode
-                zoomValue = decoded.zoom
+                zoomValue = min(max(decoded.zoom, 1.0), 5.0)
                 isTele = decoded.isTele
                 aeMode = decoded.aeMode
-                wbKelvin = Double(decoded.wbKelvin)
-                evValue = decoded.ev
+                if decoded.wbKelvin >= 2500 && decoded.wbKelvin <= 7500 {
+                    wbAuto = false
+                    wbKelvin = Double(decoded.wbKelvin)
+                } else if decoded.wbKelvin == 0 {
+                    wbAuto = true
+                }
+                evValue = min(max(decoded.ev, -2.0), 2.0)
+                if let iso = decoded.iso, iso > 0 { isoValue = iso }
+                if let shut = decoded.shutter, shut > 0.0005 {
+                    shutterDenom = min(max(Int((1.0 / shut).rounded()), 30), 500)
+                }
+                if let cm = decoded.colorMode, (1...3).contains(cm) { cameraColorMode = cm }
+                if let sh = decoded.sharpness, (0...2).contains(sh) { cameraSharpness = sh }
+                if let mt = decoded.metering, (0...2).contains(mt) { meteringMode = mt }
             }
+            if decoded.connected && decoded.fps == 0 {
+                stallPolls += 1
+            } else {
+                stallPolls = 0
+                dismissedBannerKeys.remove("stream_stalled")
+            }
+            evaluateHealthBanner(decoded)
         } catch {
-            daemonReachable = false
+            markOfflinePoll()
+        }
+    }
+
+    private func markOfflinePoll() {
+        daemonReachable = false
+        offlinePolls += 1
+        if offlinePolls >= 4 && !dismissedBannerKeys.contains("daemon_offline") {
+            healthBanner = AppBanner(
+                key: "daemon_offline",
+                severity: .error,
+                message: "Bridge daemon is offline.",
+                actionLabel: "Restart Daemon",
+                actionKind: .restartDaemon
+            )
+        }
+    }
+
+    private func evaluateHealthBanner(_ st: CameraStatus) {
+        var candidate: AppBanner?
+        if st.connected && stallPolls >= 5 {
+            candidate = AppBanner(
+                key: "stream_stalled",
+                severity: .warning,
+                message: "Video stream paused. Check camera Wi-Fi link.",
+                actionLabel: "Reconnect",
+                actionKind: .reconnect
+            )
+        } else if st.connected && st.tempC >= 55 {
+            candidate = AppBanner(
+                key: "high_temp_\(st.tempC / 5)",
+                severity: .warning,
+                message: "Camera running warm (\(st.tempC)°C).",
+                actionLabel: nil,
+                actionKind: nil
+            )
+        } else if st.connected && st.batteryPct >= 0 && st.batteryPct <= 15 {
+            candidate = AppBanner(
+                key: "low_bat_\(st.batteryPct <= 5 ? "crit" : "low")",
+                severity: .warning,
+                message: "Luna Ultra battery low (\(st.batteryPct)%).",
+                actionLabel: nil,
+                actionKind: nil
+            )
+        }
+        if let c = candidate, !dismissedBannerKeys.contains(c.key) {
+            healthBanner = c
+        } else if candidate == nil {
+            healthBanner = nil
+        }
+    }
+
+    private func showBanner(_ banner: AppBanner, autoHideSeconds: Double? = nil) {
+        transientBanner = banner
+        if let secs = autoHideSeconds {
+            Task {
+                try? await Task.sleep(for: .seconds(secs))
+                if transientBanner?.key == banner.key { transientBanner = nil }
+            }
+        }
+    }
+
+    func dismissBanner() {
+        if let tb = transientBanner {
+            transientBanner = nil
+            dismissedBannerKeys.insert(tb.key)
+            return
+        }
+        if let hb = healthBanner {
+            dismissedBannerKeys.insert(hb.key)
+            healthBanner = nil
+        }
+    }
+
+    func performBannerAction(_ kind: AppBanner.ActionKind) {
+        switch kind {
+        case .restartDaemon: restartDaemon()
+        case .reconnect: toggleConnection()
+        case .activateVCam: activateVirtualCamera()
         }
     }
 
@@ -170,13 +374,29 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         Task {
             isBusy = true
             defer { isBusy = false }
-            let endpoint = isConnected ? "api/disconnect" : "api/connect"
-            _ = try? await postJSON(endpoint)
+            if isConnected {
+                _ = try? await postJSON("api/disconnect")
+                await fetchStatus()
+                return
+            }
+            transientBanner = nil
+            let data = try? await postJSON("api/connect")
             await fetchStatus()
+            let nowConnected = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["connected"] as? Bool) ?? isConnected
+            if !nowConnected {
+                showBanner(AppBanner(
+                    key: "connect_failed",
+                    severity: .warning,
+                    message: "Luna Ultra not found nearby. Wake the camera and retry.",
+                    actionLabel: "Retry",
+                    actionKind: .reconnect
+                ))
+            }
         }
     }
 
     func centerGimbal() { Task { _ = try? await postJSON("api/gimbal", body: "{\"action\":\"center\"}") } }
+    func wakeGimbal() { Task { _ = try? await postJSON("api/gimbal", body: "{\"action\":\"wake\"}") } }
     func nudgeGimbal(lr: Double, ud: Double) {
         Task {
             _ = try? await postJSON("api/gimbal", body: "{\"action\":\"stick\",\"leftRight\":\(lr),\"upDown\":\(ud)}")
@@ -200,13 +420,21 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     }
 
     func applyZoom() {
-        let z = zoomValue, tele = isTele
+        let z = min(max(zoomValue, 1.0), 5.0), tele = isTele
         Task { _ = try? await postJSON("api/zoom", body: "{\"zoom\":\(z),\"isTele\":\(tele)}") }
     }
 
     func toggleTracking() {
         Task {
             _ = try? await postJSON("api/tracking/toggle")
+            await fetchStatus()
+        }
+    }
+
+    func applyTrackAnchor(_ anchor: Int) {
+        trackAnchor = min(max(anchor, 0), 8)
+        Task {
+            _ = try? await postJSON("api/tracking", body: "{\"enabled\":true,\"anchor\":\(trackAnchor)}")
             await fetchStatus()
         }
     }
@@ -236,9 +464,48 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         }
     }
 
+    func setLightingLocked(_ locked: Bool) {
+        beginEditingControls()
+        if locked {
+            aeMode = 3
+            wbAuto = false
+            grade.smoothLighting = false
+            toast("Fixed Lighting Locked")
+        } else {
+            aeMode = 0
+            wbAuto = true
+            evValue = 0.0
+            grade.smoothLighting = true
+            toast("Auto Smooth Lighting Enabled")
+        }
+        applyImage()
+        endEditingControls()
+    }
+
+    func applyPresetGrade(_ preset: PictureGrade) {
+        let keepMirror = grade.mirrorHorizontal
+        let keepSmooth = grade.smoothLighting
+        var next = preset
+        next.mirrorHorizontal = keepMirror
+        next.smoothLighting = keepSmooth
+        grade = next
+    }
+
+    func resetGrade() {
+        grade = .natural
+    }
+
     func applyImage() {
-        let ae = aeMode, wb = Int(wbKelvin), ev = evValue
-        Task { _ = try? await postJSON("api/image", body: "{\"aeMode\":\(ae),\"wbKelvin\":\(wb),\"ev\":\(ev)}") }
+        let ae = aeMode
+        let wb = wbAuto ? 0 : Int(min(max(wbKelvin, 2500), 7500))
+        let ev = min(max(evValue, -2.0), 2.0)
+        let iso = ae == 3 ? isoValue : 0
+        let shut = ae == 3 ? (1.0 / Double(max(shutterDenom, 1))) : 0.0
+        let cm = cameraColorMode
+        let sh = cameraSharpness
+        let mt = meteringMode
+        let body = "{\"aeMode\":\(ae),\"iso\":\(iso),\"shutter\":\(shut),\"wbKelvin\":\(wb),\"ev\":\(ev),\"colorMode\":\(cm),\"sharpness\":\(sh),\"metering\":\(mt)}"
+        Task { _ = try? await postJSON("api/image", body: body) }
     }
 
     func activateVirtualCamera() {
@@ -272,7 +539,10 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
 
     nonisolated func request(_ request: OSSystemExtensionRequest, actionForReplacingExtension existing: OSSystemExtensionProperties, withExtension ext: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction { .replace }
     nonisolated func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {
-        Task { @MainActor in self.vcamStateLabel = "Approve in System Settings -> Privacy & Security" }
+        Task { @MainActor in
+            self.vcamStateLabel = "Approve in System Settings -> Privacy & Security"
+            self.showBanner(AppBanner(key: "vcam_approval", severity: .info, message: "Approve LunaBridge Camera in System Settings -> Privacy & Security.", actionLabel: nil, actionKind: nil), autoHideSeconds: 8)
+        }
     }
     nonisolated func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
         Task { @MainActor in
@@ -284,13 +554,14 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         Task { @MainActor in
             self.vcamActive = false
             self.vcamStateLabel = error.localizedDescription
+            self.showBanner(AppBanner(key: "vcam_err", severity: .warning, message: "Virtual Camera needs a paid Apple Developer Team profile.", actionLabel: nil, actionKind: nil), autoHideSeconds: 6)
         }
     }
 
     private func toast(_ msg: String) {
         toastMessage = msg
         Task {
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(2.2))
             if toastMessage == msg { toastMessage = nil }
         }
     }

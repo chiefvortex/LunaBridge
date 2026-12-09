@@ -33,9 +33,18 @@ fun main(io: Io) {
   assertTrue(err, findBytes(encodeHttpResponse(httpNotModified()), b"304 Not Modified", 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"304 header missing")
 
   val crop169 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"16:9\"}"))
-  assertTrue(err, crop169.statusCode == 200u32 && eng.decoder.height == 720u32, b"/api/crop 16:9 failed")
+  assertTrue(err, crop169.statusCode == 200u32 && eng.decoder.width == 1280u32 && eng.decoder.height == 720u32, b"/api/crop 16:9 failed")
+  val crop1080 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"1080p\"}"))
+  assertTrue(err, crop1080.statusCode == 200u32 && eng.decoder.width == 1920u32 && eng.decoder.height == 1080u32, b"/api/crop 1080p failed")
+  val crop11 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"1:1\"}"))
+  assertTrue(err, crop11.statusCode == 200u32 && eng.decoder.width == 960u32 && eng.decoder.height == 960u32, b"/api/crop 1:1 failed")
+  val crop916 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"9:16\"}"))
+  assertTrue(err, crop916.statusCode == 200u32 && eng.decoder.width == 720u32 && eng.decoder.height == 1280u32, b"/api/crop 9:16 failed")
   val crop43 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"4:3\"}"))
-  assertTrue(err, crop43.statusCode == 200u32 && eng.decoder.height == 960u32, b"/api/crop 4:3 failed")
+  assertTrue(err, crop43.statusCode == 200u32 && eng.decoder.width == 1280u32 && eng.decoder.height == 960u32, b"/api/crop 4:3 failed")
+
+  val imgResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/image", "", b"{\"aeMode\":3,\"iso\":400,\"shutter\":0.0166,\"wbKelvin\":5400,\"ev\":0.5,\"colorMode\":2,\"sharpness\":2,\"metering\":1}"))
+  assertTrue(err, imgResp.statusCode == 200u32 && eng.link.image.program == 3i32 && eng.link.image.iso == 400i32 && eng.link.image.colorMode == 2i32, b"/api/image failed")
 
   val replayResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
   assertTrue(err, replayResp.statusCode == 200u32, b"/api/replay/save failed")

@@ -24,9 +24,11 @@ struct MenuBarPopoverView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Insta360 Luna Ultra")
                         .font(.headline)
+                        .lineLimit(1)
                     Text(statusHeadline)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer()
             }
@@ -48,14 +50,36 @@ struct MenuBarPopoverView: View {
                     .disabled(!store.isConnected)
                 Button(store.status?.tracking == true ? "Tracking" : "Track", systemImage: "person.crop.rectangle") { store.toggleTracking() }
                     .buttonStyle(.bordered)
-                    .tint(store.status?.tracking == true ? LunaTheme.Colors.accent : nil)
+                    .tint(store.status?.tracking == true ? LunaTheme.Colors.live : nil)
                     .disabled(!store.isConnected)
-                Button(store.cropMode, systemImage: "aspectratio") {
-                    store.setCrop(store.cropMode == "16:9" ? "4:3" : "16:9")
+                Menu {
+                    Button("4:3 · 960p Native") { store.setCrop("4:3") }
+                    Button("16:9 · 720p HD") { store.setCrop("16:9") }
+                    Button("16:9 · 1080p FHD") { store.setCrop("1080p") }
+                    Button("1:1 · Square") { store.setCrop("1:1") }
+                    Button("9:16 · Vertical") { store.setCrop("9:16") }
+                } label: {
+                    Label(store.cropMode, systemImage: "aspectratio")
                 }
-                .buttonStyle(.bordered)
+                .menuStyle(.borderedButton)
+                .fixedSize()
             }
             .labelStyle(.titleAndIcon)
+
+            HStack(spacing: 8) {
+                Button(store.lightingLocked ? "Fixed Light" : "Auto Light", systemImage: store.lightingLocked ? "lock.fill" : "sparkles") {
+                    store.setLightingLocked(!store.lightingLocked)
+                }
+                .buttonStyle(.bordered)
+                .tint(store.lightingLocked ? LunaTheme.Colors.accent : nil)
+                .disabled(!store.isConnected)
+
+                Button(store.grade.mirrorHorizontal ? "Mirrored" : "Mirror", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                    store.grade.mirrorHorizontal.toggle()
+                }
+                .buttonStyle(.bordered)
+                .tint(store.grade.mirrorHorizontal ? LunaTheme.Colors.accent : nil)
+            }
 
             if !store.vcamActive {
                 Button {

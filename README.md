@@ -1,68 +1,63 @@
 # LunaBridge (macOS & Linux Edition)
 
-Complete open-source rewrite of [CaptRauti/LunaBridge](https://github.com/CaptRauti/LunaBridge) in **[CleverLang](https://cleverlang.org/)** for **macOS** and **Linux**, turning your **Insta360 Luna Ultra** wireless camera into a low-latency virtual camera, NDI v5 source, and scriptable studio PTZ rig.
+Open-source macOS and Linux port of [CaptRauti/LunaBridge](https://github.com/CaptRauti/LunaBridge), rewritten in **[CleverLang](https://cleverlang.org/)** with a native **SwiftUI + Metal + VideoToolbox** macOS Continuity app for turning your **Insta360 Luna Ultra** wireless camera into a low-latency studio webcam and camera controller.
 
 ## Highlights
 
-- **Cross-Platform CleverLang Core**: UCD2 framing, protobuf command codecs, P-256/AES-GCM BLE crypto, DeepTrack composition, A-B Patrol, Instant Replay ring, and PNG snapshot encoder written natively in CleverLang.
-- **Formal Safety Verification**:
-  - `clever prove` verifies overflow-free UCD2 bounds, zig-zag bijections, protobuf tag roundtrips, `LBR1` ring geometry, and gimbal clamp invariants.
-  - `clever secrets` verifies constant-time BLE cryptography with zero secret-dependent branches.
-- **Zero-Signing Virtual Video Out of the Box**:
-  - **NDI v5** (`--ndi`, dynamic runtime `dlopen` with tally readback) for OBS / Wirecast / Studio Monitor.
-  - **Linux `v4l2loopback`** (`--v4l2 /dev/video10`) native NV12 virtual webcam.
-  - **macOS CoreMediaIO Camera Extension** (`native/macos-vcam`, Apple Developer ID signing ready) reading the POSIX `LBR1` shared-memory ring (`RingReader.swift`).
-  - **MJPEG & PNG** (`http://127.0.0.1:8421/mjpeg` & `/snapshot.png`) for OBS Browser Source or any viewer.
-- **Built-in Web UI (`webui/index.html`)**: Offline-ready controller with **Assistant**, **Cockpit**, and **Studio** layouts, Dark & Warm Paper themes, clickable DeepTrack overlay + 9-anchor composition grid, gimbal pad, wide/tele zoom, 6 PTZ presets (`Ctrl+1..6`), A-B Patrol, Instant Replay (`Ctrl+Shift+R`), and clips/diagnostics.
-- **Full CLI & Mock Camera Suite**: `lunabridge-daemon`, `lunabridge-ctl`, `lunabridge-probe`, and `lunabridge-mock` (using real captures in `tests/fixtures/`).
+- **Zero-FFmpeg Apple Silicon Pipeline (macOS)**: Direct hardware H.265 decoding via `VideoToolbox` (`luna-vt-decode`) paired with an Apple Silicon `Metal` shader (`MetalNV12View`) for BT.709 NV12 conversion, real-time picture grading, Y-plane crispness sharpening, and smooth lighting damping.
+- **One-Click Continuity UX**: Automatic CoreBluetooth LE proximity discovery (`luna-ble-macos`), P-256 + AES-GCM Wi-Fi handoff, pinned socket transport, 16-slot lock-free `LBR1` POSIX shared-memory ring, and a 30 Hz playout pacer (`RingReader`).
+- **Selectable Resolutions & Dynamic Aspect Window**: Switch seamlessly between `4:3` (`1280x960` native), `16:9` (`1280x720` HD), `1080p` (`1920x1080` FHD), `1:1` (`960x960` Square), and `9:16` (`720x1280` Vertical) while the Stage window dynamically adapts its width to match the camera ratio.
+- **Live Camera, Color & Tracking Controls**:
+  - **Picture & Color**: Metal GPU presets (`Natural`, `Studio`, `Cinema`, `Vivid`, `Flat`), exposure, contrast, saturation, warmth, tint, crispness, and horizontal mirror with mirrored click-to-track coordinates.
+  - **Auto Smooth vs Fixed Lighting**: Switch between smooth auto lighting and fixed manual exposure (manual ISO, shutter speed, white balance Kelvin, camera color mode, and sharpness).
+  - **DeepTrack Pill & 9-Anchor Grid**: Interactive tracking pill, corner-bracket reticle overlay, click-to-track subject selection, and 3x3 composition anchor selector alongside gimbal controls and 15-second HEVC replay capture.
+- **Formally Verified CleverLang Core**:
+  - `clever prove` checks overflow-free UCD2 bounds, zig-zag bijections, protobuf tag roundtrips, `LBR1` ring geometry, and gimbal clamps.
+  - `clever secrets` verifies constant-time P-256/AES-GCM BLE crypto with zero secret-dependent branches.
+- **Linux Ready**: C11 POSIX shim (`native/shim/luna_os_shim.c`) with `v4l2loopback`, `ffmpeg` decoding, and BlueZ BLE wake (`native/ble-linux/luna_ble_bluez.py`).
 
 ## Prerequisites
 
 - [CleverLang (`clever`)](https://cleverlang.org/) `>= 0.2.1`
-- `ffmpeg` (`brew install ffmpeg` on macOS, `apt install ffmpeg` on Debian/Ubuntu) for hardware/CPU H.265 decoding (`--decoder=stub` runs without `ffmpeg` for testing)
-- Optional: Linux `v4l2loopback` (`v4l2loopback-dkms`) and `pip install bleak` for BlueZ BLE wake
-- Optional: NDI Runtime (`libndi.dylib` / `libndi.so`) for `--ndi`
+- macOS: Xcode / Swift toolchain (`VideoToolbox`, `Metal`, `CoreBluetooth`, `CoreMediaIO`)
+- Linux: `clang` or `gcc`, `ffmpeg`, optional `v4l2loopback`, and `bleak` (`pip install bleak`) for BLE wake
 
-## Quick Start
+## Quick Start (macOS)
 
 ```bash
-# 1. Verify formal proofs, security properties & unit/integration suites
+# 1. Verify formal proofs, security properties, unit/integration tests, and binaries
+make prove test build vt-macos ble-macos vcam-macos
+
+# 2. Build and install /Applications/LunaBridge.app
+#    Uses an Apple Development team if eligible for System Extension signing,
+#    or automatically falls back to an ad-hoc self-contained app build.
+bash native/macos-vcam/build-vcam.sh
+```
+
+Once a paid Apple Developer Program profile with the Camera Extension (`CMIOExtension`) capability is active in Xcode, activate the macOS Virtual Camera (green Video Effects pill in FaceTime / Zoom / OBS) with:
+
+```bash
+bash native/macos-vcam/build-vcam.sh --args --activate
+```
+
+## Running Tests & Linux C11 Cross-Checks
+
+```bash
 make prove
 make test
-
-# 2. Build daemon, mock server, probe, and CLI controller
-make build
-
-# 3. Try offline with the built-in mock camera + Web UI (no camera hardware needed!)
-./build/lunabridge-mock --port 16666 --loop &
-./build/lunabridge-daemon --ip 127.0.0.1 --port 16666 --http-port 8421 --decoder=stub &
-open http://127.0.0.1:8421
+make check-linux-c11
 ```
 
-## Connecting to a Real Insta360 Luna Ultra
+## Daemon HTTP API (`127.0.0.1:8421`)
 
-```bash
-# Discover adapters & BLE cameras
-./build/lunabridge-probe --wifi
-
-# Start daemon against camera Wi-Fi AP (pinned to specific interface index if needed)
-./build/lunabridge-daemon --ip 192.168.42.1 --port 6666 --http-port 8421 --ndi "Luna Ultra"
-
-# Control via CLI or hardware macro pad
-./build/lunabridge-ctl status
-./build/lunabridge-ctl gimbal wake
-./build/lunabridge-ctl zoom 2.0 wide
-./build/lunabridge-ctl preset 1 --save
-./build/lunabridge-ctl patrol start 1 2 4 20
-./build/lunabridge-ctl replay
-./build/lunabridge-ctl shutdown
-```
-
-## Installing System Services
-
-- **macOS (`LaunchAgent`)**: `packaging/macos/install.sh` (`packaging/macos/uninstall.sh` to remove)
-- **Linux (`systemd --user` + `v4l2loopback`)**: `packaging/linux/install.sh` (`packaging/linux/uninstall.sh` to remove)
-- **Stream Deck Plugin**: `tools/streamdeck/install.sh`
+- `GET /api/status` — live telemetry, lens/exposure state, tracking rect, resolution, and FPS
+- `GET /frame.nv12?since=<seq>` — latest packed NV12 frame header + payload
+- `POST /api/connect` / `POST /api/disconnect` — connect or disconnect the nearby Luna Ultra
+- `POST /api/crop` — switch resolution preset (`{"mode":"4:3"|"16:9"|"1080p"|"1:1"|"9:16"}`)
+- `POST /api/zoom` — adjust wide/tele lens and zoom (`{"zoom":1.5,"isTele":false}`)
+- `POST /api/tracking` / `POST /api/tracking/toggle` — toggle DeepTrack, click-to-track, or set 3x3 anchor
+- `POST /api/image` — configure exposure mode, ISO, shutter, EV, white balance Kelvin, color profile, and sharpness
+- `POST /api/gimbal` / `POST /api/record` / `POST /api/replay/save` — control gimbal, recording, and 15s HEVC clip export
 
 ## License & Credits
 
