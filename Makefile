@@ -34,7 +34,7 @@ $(BUILD_DIR)/lunabridge-ctl: cmd/ctl/main.clvr packages/luna-daemon/src/ctl_cli.
 
 ble-macos:
 	@mkdir -p $(BUILD_DIR)
-	$(SWIFTC) native/ble-macos/LunaBleHelper.swift -o $(BUILD_DIR)/luna-ble-macos
+	$(SWIFTC) -O native/ble-macos/LunaBleHelper.swift -o $(BUILD_DIR)/luna-ble-macos
 
 vt-macos:
 	@mkdir -p $(BUILD_DIR)

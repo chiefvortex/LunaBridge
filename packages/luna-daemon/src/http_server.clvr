@@ -40,13 +40,13 @@ fun HttpServerState.pollRequests(&mut this, net: &mut Net, nowMs: U64): Buf<Pend
   var ready = Buf<PendingHttpReq>()
   if (this.listenHandle == 0u64) { return ready }
 
-  // Accept up to 8 pending connections without blocking
+  // Accept up to 16 pending connections without blocking
   var nextClients = Buf<HttpClientConn>()
   for (i in 0u64 until this.clients.len) {
     nextClients.push(this.clients[i].share())
   }
   var accCount = 0u32
-  while (accCount < 8u32) decreases (8u32 - accCount) {
+  while (accCount < 16u32) decreases (16u32 - accCount) {
     accCount = accCount + 1u32
     val ch = net.acceptNonBlock(this.listenHandle)
     if (ch == netAgain || ch == 0u64 || ch == fsFail) { break }
@@ -90,7 +90,9 @@ fun httpReplyAndClose(net: &mut Net, clientHandle: U64, resp: &HttpResponse) {
     val n = net.send(clientHandle, wire.sub(sent, wire.len - sent))
     if (n == netAgain) {
       retries = retries + 1u32
-      var ignSlp = luna_sleep_ms(seq.next(), 2u64)
+      if (retries > 8u32) {
+        var ignSlp = luna_sleep_ms(seq.next(), 1u64)
+      }
     } else if (n == 0u64 || n == fsFail) {
       break
     } else {

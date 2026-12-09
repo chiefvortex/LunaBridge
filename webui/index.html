@@ -369,6 +369,7 @@
       <button data-set-theme="dark" class="active">Dark</button>
       <button data-set-theme="light">Paper</button>
     </div>
+    <button id="btnConnect" class="primary">Connect</button>
     <button id="btnWake">Wake Gimbal</button>
     <button id="btnDiag">Diagnostics</button>
     <button id="btnShutdown" class="danger">Stop Live</button>
@@ -388,6 +389,7 @@
 <main class="workspace">
   <div class="stage-col">
     <div class="monitor-shell" id="monitorShell">
+      <canvas id="previewCanvas" style="width:100%;height:100%;object-fit:contain;display:none;"></canvas>
       <img id="preview" alt="Live camera preview" src="/snapshot.png">
       <canvas id="overlay"></canvas>
       <div class="hud-corners mono">
@@ -695,6 +697,23 @@
     await api("/api/shutdown", {});
     showToast("Clean StopLive shutdown requested");
   });
+  qs("#btnConnect").addEventListener("click", async () => {
+    const btn = qs("#btnConnect");
+    btn.disabled = true;
+    try {
+      if (state.connected) {
+        await api("/api/disconnect", {});
+        showToast("Camera disconnected");
+      } else {
+        showToast("Waking and connecting Luna Ultra...");
+        const res = await api("/api/connect", {});
+        showToast(res.connected ? `Connected ${res.nearbyName || ""}` : "Camera not reachable yet");
+      }
+      await pollStatus();
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   // Keyboard shortcuts
   window.addEventListener("keydown", (ev) => {
@@ -732,15 +751,19 @@
   async function pollStatus() {
     try {
       const st = await api("/api/status");
+      state.connected = !!st.connected;
       qs("#connSubtitle").textContent = `${st.cameraIp || "192.168.42.1"}:${st.port || 6666} // ${st.shmName || "LBR1"}`;
-      qs("#tLink").innerHTML = `<span class="dot-live ${st.connected ? "ok" : ""}"></span>${st.connected ? "LIVE" : "WAIT"}`;
+      const linkLabel = st.connected ? "LIVE" : (st.nearby ? `NEARBY · ${st.nearbyName || "Luna"}` : "STANDBY");
+      qs("#tLink").innerHTML = `<span class="dot-live ${st.connected ? "ok" : ""}"></span>${linkLabel}`;
+      const cBtn = qs("#btnConnect");
+      cBtn.textContent = st.connected ? "Disconnect" : (st.nearby ? "Connect · Nearby" : "Connect Camera");
       qs("#tBat").textContent = `${st.batteryPct ?? "--"}%`;
       qs("#tTemp").textContent = `${st.tempC ?? "--"} C`;
       qs("#tSd").textContent = `${st.sdFreeMb ?? "--"} MB`;
       qs("#tFrames").textContent = `${st.framesDecoded ?? 0}`;
       qs("#tShm").textContent = `${st.shmWriteSeq ?? 0}`;
       qs("#tOut").textContent = st.ndiTally ? "NDI PGM" : (st.parked ? "PARKED" : "SHM");
-      qs("#hudLeft").textContent = `${st.recording ? "REC" : "STBY"} · ${st.width || 1920}x${st.height || 1080}`;
+      qs("#hudLeft").textContent = `${st.recording ? "REC" : "STBY"} · ${st.width || 1280}x${st.height || 720}`;
       qs("#hudRight").textContent = `${st.fps || 0} FPS`;
       qs("#gimbalAngles").textContent = `Y ${st.yaw ?? 0} · P ${st.pitch ?? 0} · R ${st.roll ?? 0}`;
       qs("#btnTrackToggle").textContent = `DeepTrack: ${st.tracking ? "ON" : "OFF"}`;
@@ -753,12 +776,100 @@
     } catch (_) {}
   }
 
-  function refreshPreview() {
-    qs("#preview").src = `/snapshot.png?t=${Date.now()}`;
+  function initWebGL2Preview() {
+    const canvas = qs("#previewCanvas");
+    const gl = canvas.getContext("webgl2", { antialias: false, powerPreference: "high-performance" });
+    if (!gl) return null;
+    const vsSrc = `#version 300 es
+      const vec2 p[4]=vec2[4](vec2(-1,-1),vec2(1,-1),vec2(-1,1),vec2(1,1));
+      const vec2 u[4]=vec2[4](vec2(0,1),vec2(1,1),vec2(0,0),vec2(1,0));
+      out vec2 vUv; void main(){gl_Position=vec4(p[gl_VertexID],0,1);vUv=u[gl_VertexID];}`;
+    const fsSrc = `#version 300 es
+      precision mediump float; uniform sampler2D uY,uUV; in vec2 vUv; out vec4 o;
+      void main(){
+        float y=(texture(uY,vUv).r-0.062745)*1.164383;
+        vec2 uv=texture(uUV,vUv).rg-vec2(0.501961);
+        o=vec4(clamp(vec3(y+1.79274*uv.y, y-0.21325*uv.x-0.53291*uv.y, y+2.11240*uv.x),0.0,1.0),1.0);
+      }`;
+    const sh = (t, s) => { const k = gl.createShader(t); gl.shaderSource(k, s); gl.compileShader(k); return k; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+    gl.useProgram(prog);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    const mkTex = (unit) => {
+      const t = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      return t;
+    };
+    const texY = mkTex(0), texUV = mkTex(1);
+    gl.uniform1i(gl.getUniformLocation(prog, "uY"), 0);
+    gl.uniform1i(gl.getUniformLocation(prog, "uUV"), 1);
+    let tw = 0, th = 0;
+    return {
+      drawNV12(w, h, bytes) {
+        const yLen = w * h, uvLen = (w >> 1) * (h >> 1) * 2;
+        if (bytes.byteLength < yLen + uvLen) return;
+        const resized = (tw !== w || th !== h);
+        if (resized) {
+          tw = w; th = h;
+          canvas.width = w; canvas.height = h;
+          gl.viewport(0, 0, w, h);
+          canvas.style.display = "block";
+          qs("#preview").style.display = "none";
+        }
+        const yView = bytes.subarray(0, yLen);
+        const uvView = bytes.subarray(yLen, yLen + uvLen);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, texY);
+        if (resized) gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, yView);
+        else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RED, gl.UNSIGNED_BYTE, yView);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, texUV);
+        if (resized) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, w >> 1, h >> 1, 0, gl.RG, gl.UNSIGNED_BYTE, uvView);
+        else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w >> 1, h >> 1, gl.RG, gl.UNSIGNED_BYTE, uvView);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+    };
+  }
+
+  const glPreview = initWebGL2Preview();
+  if (glPreview) {
+    let lastSeq = 0;
+    (async function nv12Loop() {
+      while (true) {
+        try {
+          const r = await fetch(`/frame.nv12?since=${lastSeq}`, { cache: "no-store" });
+          if (r.status === 200) {
+            const buf = await r.arrayBuffer();
+            if (buf.byteLength > 16) {
+              const dv = new DataView(buf);
+              const w = dv.getUint32(0, true);
+              const h = dv.getUint32(4, true);
+              const seqLo = dv.getUint32(8, true);
+              const seqHi = dv.getUint32(12, true);
+              lastSeq = seqHi * 4294967296 + seqLo;
+              glPreview.drawNV12(w, h, new Uint8Array(buf, 16));
+            }
+            await new Promise((res) => setTimeout(res, 4));
+            continue;
+          }
+        } catch (_) {}
+        await new Promise((res) => setTimeout(res, 12));
+      }
+    })();
+  } else {
+    setInterval(() => { qs("#preview").src = `/snapshot.png?t=${Date.now()}`; }, 200);
   }
 
   setInterval(pollStatus, 800);
-  setInterval(refreshPreview, 200);
   pollStatus();
 })();
 </script>

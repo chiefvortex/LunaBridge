@@ -14,16 +14,17 @@ private final class LoopbackFrameClient {
         let nv12: Data
     }
 
-    private let url: URL
+    private let baseURL: String
     private let session: URLSession
     private let lock = NSLock()
     private var latest: Frame?
+    private var lastSeq: UInt64 = 0
     private var inFlight = false
     private var pollTimer: DispatchSourceTimer?
     private let pollQueue = DispatchQueue(label: "com.lunabridge.vcam.http", qos: .userInteractive)
 
     init(urlString: String = "http://127.0.0.1:8421/frame.nv12") {
-        self.url = URL(string: urlString)!
+        self.baseURL = urlString
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 0.4
         cfg.timeoutIntervalForResource = 0.5
@@ -54,6 +55,7 @@ private final class LoopbackFrameClient {
         let timer = pollTimer
         pollTimer = nil
         latest = nil
+        lastSeq = 0
         lock.unlock()
         timer?.cancel()
     }
@@ -72,17 +74,28 @@ private final class LoopbackFrameClient {
             return
         }
         inFlight = true
+        let seqSnapshot = lastSeq
         lock.unlock()
 
-        let task = session.dataTask(with: url) { [weak self] data, resp, _ in
+        guard let reqURL = URL(string: "\(baseURL)?since=\(seqSnapshot)") else {
+            lock.lock()
+            inFlight = false
+            lock.unlock()
+            return
+        }
+
+        let task = session.dataTask(with: reqURL) { [weak self] data, resp, _ in
             guard let self = self else { return }
             defer {
                 self.lock.lock()
                 self.inFlight = false
                 self.lock.unlock()
             }
-            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
-                  let data = data, data.count > 16 else {
+            guard let http = resp as? HTTPURLResponse else { return }
+            if http.statusCode == 304 {
+                return
+            }
+            guard http.statusCode == 200, let data = data, data.count > 16 else {
                 return
             }
             let w = Int(Self.readLE32(data, offset: 0))
@@ -93,6 +106,7 @@ private final class LoopbackFrameClient {
             guard data.count >= 16 + expected else { return }
             let payload = data.subdata(in: 16..<(16 + expected))
             self.lock.lock()
+            self.lastSeq = seq
             self.latest = Frame(width: w, height: h, seq: seq, nv12: payload)
             self.lock.unlock()
         }
@@ -182,6 +196,11 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private let loopbackClient = LoopbackFrameClient()
     private var nv12Scratch = Data()
     private var standbyBuffer: CVPixelBuffer?
+    private var pixelBufferPool: CVPixelBufferPool?
+    private var poolWidth = 0
+    private var poolHeight = 0
+    private var cachedPixelBuffer: CVPixelBuffer?
+    private var cachedSeq: UInt64 = 0
     private let width = 1280
     private let height = 720
     private var formatDescription: CMVideoFormatDescription!
@@ -297,20 +316,45 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
         return buf
     }
 
-    private func buildPixelBufferFromNV12(width frameWidth: Int, height frameHeight: Int, stride srcStride: Int, data: Data) -> CVPixelBuffer? {
-        var pb: CVPixelBuffer?
+    private func ensurePool(width frameWidth: Int, height frameHeight: Int) -> CVPixelBufferPool? {
+        if let existing = pixelBufferPool, poolWidth == frameWidth, poolHeight == frameHeight {
+            return existing
+        }
         let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferWidthKey as String: frameWidth,
+            kCVPixelBufferHeightKey as String: frameHeight,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ]
-        let status = CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            frameWidth,
-            frameHeight,
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            attrs as CFDictionary,
-            &pb
-        )
-        guard status == kCVReturnSuccess, let buf = pb else { return nil }
+        var pool: CVPixelBufferPool?
+        let status = CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
+        guard status == kCVReturnSuccess, let validPool = pool else { return nil }
+        pixelBufferPool = validPool
+        poolWidth = frameWidth
+        poolHeight = frameHeight
+        return validPool
+    }
+
+    private func buildPixelBufferFromNV12(width frameWidth: Int, height frameHeight: Int, stride srcStride: Int, data: Data) -> CVPixelBuffer? {
+        var pb: CVPixelBuffer?
+        if let pool = ensurePool(width: frameWidth, height: frameHeight) {
+            CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb)
+        }
+        if pb == nil {
+            let attrs: [String: Any] = [
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+            ]
+            let status = CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                frameWidth,
+                frameHeight,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                attrs as CFDictionary,
+                &pb
+            )
+            guard status == kCVReturnSuccess else { return nil }
+        }
+        guard let buf = pb else { return nil }
         CVPixelBufferLockBaseAddress(buf, [])
         data.withUnsafeBytes { raw in
             guard let srcBase = raw.baseAddress else { return }
@@ -340,19 +384,32 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private func emitFrame() {
         var pixelBuffer: CVPixelBuffer?
         if let frame = loopbackClient.currentFrame() {
-            pixelBuffer = buildPixelBufferFromNV12(
+            if frame.seq != 0, frame.seq == cachedSeq, let existing = cachedPixelBuffer {
+                pixelBuffer = existing
+            } else if let built = buildPixelBufferFromNV12(
                 width: frame.width,
                 height: frame.height,
                 stride: frame.width,
                 data: frame.nv12
-            )
+            ) {
+                cachedSeq = frame.seq
+                cachedPixelBuffer = built
+                pixelBuffer = built
+            }
         } else if let meta = ringReader.readLatestNV12(into: &nv12Scratch) {
-            pixelBuffer = buildPixelBufferFromNV12(
+            let seqU = UInt64(bitPattern: meta.writeSeq)
+            if seqU != 0, seqU == cachedSeq, let existing = cachedPixelBuffer {
+                pixelBuffer = existing
+            } else if let built = buildPixelBufferFromNV12(
                 width: meta.width,
                 height: meta.height,
                 stride: meta.stride,
                 data: nv12Scratch
-            )
+            ) {
+                cachedSeq = seqU
+                cachedPixelBuffer = built
+                pixelBuffer = built
+            }
         }
         if pixelBuffer == nil {
             pixelBuffer = ensureStandbyPixelBuffer()

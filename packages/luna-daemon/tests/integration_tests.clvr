@@ -15,6 +15,7 @@ private fun assertTrue(err: &mut Out, cond: Bool, msg: &Bytes) {
 fun main(io: Io) {
   var err = io.err
   var out = io.out
+  var rng = io.rng
 
   // 1. Parse HTTP POST request with Content-Length
   val rawReq = b"POST /api/preset/3/save HTTP/1.1\r\nHost: 127.0.0.1:8421\r\nContent-Length: 2\r\n\r\n{}"
@@ -32,24 +33,31 @@ fun main(io: Io) {
   val cfg = defaultDaemonConfig()
   var eng = engineStart(seq, cfg)
 
-  val statusResp = eng.handleHttp(seq, HttpRequest("GET", "/api/status", "", Bytes()))
+  val statusResp = eng.handleHttp(seq, rng, HttpRequest("GET", "/api/status", "", Bytes()))
   assertTrue(err, statusResp.statusCode == 200u32, b"/api/status failed")
 
-  val snapResp = eng.handleHttp(seq, HttpRequest("GET", "/snapshot.png", "", Bytes()))
+  val snapResp = eng.handleHttp(seq, rng, HttpRequest("GET", "/snapshot.png", "", Bytes()))
   assertTrue(err, snapResp.statusCode == 200u32 && snapResp.body.len > 8u64, b"/snapshot.png empty")
   assertTrue(err, snapResp.body[0u64] == 0x89u8, b"/snapshot.png missing PNG magic")
 
-  val nv12Resp = eng.handleHttp(seq, HttpRequest("GET", "/frame.nv12", "", Bytes()))
+  val nv12Resp = eng.handleHttp(seq, rng, HttpRequest("GET", "/frame.nv12", "since=0", Bytes()))
   assertTrue(err, nv12Resp.statusCode == 200u32 && nv12Resp.body.len == 16u64 +% nv12FrameBytes(1280u64, 720u64), b"/frame.nv12 size mismatch")
+  assertTrue(err, parseQuerySince("since=42&foo=1") == 42u64, b"parseQuerySince mismatch")
 
-  val presetSave = eng.handleHttp(seq, HttpRequest("POST", "/api/preset/1/save", "", b"{}"))
+  val wire304 = encodeHttpResponse(httpNotModified())
+  assertTrue(err, findBytes(wire304, b"304 Not Modified", 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"304 header missing")
+
+  val presetSave = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/preset/1/save", "", b"{}"))
   assertTrue(err, presetSave.statusCode == 200u32, b"/api/preset/1/save failed")
 
-  val replayResp = eng.handleHttp(seq, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
+  val replayResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
   assertTrue(err, replayResp.statusCode == 200u32, b"/api/replay/save failed")
 
-  val diagResp = eng.handleHttp(seq, HttpRequest("GET", "/api/diagnostics", "", Bytes()))
+  val diagResp = eng.handleHttp(seq, rng, HttpRequest("GET", "/api/diagnostics", "", Bytes()))
   assertTrue(err, diagResp.statusCode == 200u32 && diagResp.body.len > 10u64, b"/api/diagnostics failed")
+
+  val discResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/disconnect", "", b"{}"))
+  assertTrue(err, discResp.statusCode == 200u32, b"/api/disconnect failed")
 
   eng.shutdown(seq)
   assertTrue(err, eng.metrics.shutdownRequested, b"shutdown flag not set")

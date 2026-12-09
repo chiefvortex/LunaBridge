@@ -21,9 +21,14 @@ private fun printDaemonUsage(out: &mut Out) {
   out.println(b"  --tele              Use telephoto camera zoom calibration")
   out.println(b"  --webui <path>      Path to webui/index.html")
   out.println(b"  --replay-dir <dir>  Output directory for saved HEVC replays")
+  out.println(b"  --auto-connect      Enable BLE proximity wake & auto-connect")
+  out.println(b"  --ble-helper <path> Path to BLE helper executable")
+  out.println(b"  --ble-addr <id>     Pinned BLE peripheral UUID/address")
+  out.println(b"  --wifi-if <ifname>  Wi-Fi interface name (default en0 / wlan0)")
 }
 
-partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, args: &Args) {
+partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, rng: &mut Rng, args: &Args) {
+  var seq = seqNew()
   var cameraIp = "192.168.42.1"
   var port = 6666u32
   var ifIndex = 0u64
@@ -37,6 +42,10 @@ partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, args: &Args) 
   var webuiPath = "webui/index.html"
   var replayDir = "."
   var isTele = false
+  var autoConnect = false
+  var bleHelper = ""
+  var bleAddr = ""
+  var wifiIf = if (luna_os_kind(seq.next()) == OS_MACOS) { "en0" } else { "wlan0" }
 
   var ai = 0u64
   while (ai < args.len()) decreases (args.len() - ai) {
@@ -107,6 +116,18 @@ partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, args: &Args) 
     } else if (a == "--replay-dir" && ai + 1u64 < args.len()) {
       replayDir = String.fromUtf8(args.bytes(ai + 1u64)) ?: replayDir
       ai = ai + 2u64
+    } else if (a == "--auto-connect") {
+      autoConnect = true
+      ai = ai + 1u64
+    } else if (a == "--ble-helper" && ai + 1u64 < args.len()) {
+      bleHelper = String.fromUtf8(args.bytes(ai + 1u64)) ?: bleHelper
+      ai = ai + 2u64
+    } else if (a == "--ble-addr" && ai + 1u64 < args.len()) {
+      bleAddr = String.fromUtf8(args.bytes(ai + 1u64)) ?: bleAddr
+      ai = ai + 2u64
+    } else if (a == "--wifi-if" && ai + 1u64 < args.len()) {
+      wifiIf = String.fromUtf8(args.bytes(ai + 1u64)) ?: wifiIf
+      ai = ai + 2u64
     } else {
       ai = ai + 1u64
     }
@@ -114,11 +135,11 @@ partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, args: &Args) 
 
   val cfg = DaemonConfig(
     cameraIp, port, ifIndex, httpHost.share(), httpPort, decoderMode,
-    shmName.share(), v4l2Dev, ndiName, enableNdi, webuiPath, replayDir, isTele
+    shmName.share(), v4l2Dev, ndiName, enableNdi, webuiPath, replayDir, isTele,
+    autoConnect, bleHelper, bleAddr, wifiIf
   )
 
   var ignTrap = net.trapSignals()
-  var seq = seqNew()
   var engine = engineStart(seq, cfg)
   var httpd = httpServerStart(net, httpHost, httpPort)
   if (httpd.listenHandle == 0u64) {
@@ -135,14 +156,18 @@ partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, args: &Args) 
   }
 
   while (net.stopped() == 0u64 && !engine.metrics.shutdownRequested) {
-    engine.tick(seq, 5u64)
+    val framesBefore = engine.metrics.framesDecoded
+    val tickWait = if (engine.link.connected) { 1u64 } else { 5u64 }
+    engine.tick(seq, rng, tickWait)
     val now = luna_wall_ms(seq.next())
     val reqs = httpd.pollRequests(net, now)
     for (ri in 0u64 until reqs.len) {
-      val resp = engine.handleHttp(seq, reqs[ri].req)
+      val resp = engine.handleHttp(seq, rng, reqs[ri].req)
       httpReplyAndClose(net, reqs[ri].clientHandle, resp)
     }
-    var ignSlp = luna_sleep_ms(seq.next(), 5u64)
+    if (engine.metrics.framesDecoded == framesBefore && reqs.len == 0u64) {
+      var ignSlp = luna_sleep_ms(seq.next(), 1u64)
+    }
   }
 
   httpd.stop(net)

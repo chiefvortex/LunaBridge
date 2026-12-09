@@ -21,7 +21,11 @@ data DaemonConfig(
   val enableNdi: Bool,
   val webuiPath: String,
   val replayDir: String,
-  val isTeleLens: Bool
+  val isTeleLens: Bool,
+  val autoConnect: Bool,
+  val bleHelper: String,
+  val bleAddr: String,
+  val wifiIf: String
 )
 
 fun DaemonConfig.share(&this): DaemonConfig =
@@ -38,7 +42,11 @@ fun DaemonConfig.share(&this): DaemonConfig =
     this.enableNdi,
     this.webuiPath.share(),
     this.replayDir.share(),
-    this.isTeleLens
+    this.isTeleLens,
+    this.autoConnect,
+    this.bleHelper.share(),
+    this.bleAddr.share(),
+    this.wifiIf.share()
   )
 
 fun defaultDaemonConfig(): DaemonConfig =
@@ -55,7 +63,11 @@ fun defaultDaemonConfig(): DaemonConfig =
     false,
     "webui/index.html",
     ".",
-    false
+    false,
+    false,
+    "",
+    "",
+    "en0"
   )
 
 // Pure scalar metrics separated from heap buffers so `.copy(...)` works cleanly on metrics.
@@ -73,7 +85,11 @@ data EngineMetrics(
   val fps: U64,
   val fpsCounter: U64,
   val fpsWindowStartMs: U64,
-  val shutdownRequested: Bool
+  val shutdownRequested: Bool,
+  val nearby: Bool,
+  val lastProximityScanMs: U64,
+  val lastAutoConnectMs: U64,
+  val lastVcamDemandMs: U64
 )
 
 data DaemonEngine(
@@ -88,8 +104,49 @@ data DaemonEngine(
   val clips: Buf<LunaClipInfo>,
   val recordingFile: Buf<U8>,
   val latestNv12: Bytes,
-  val metrics: EngineMetrics
+  val metrics: EngineMetrics,
+  val nearbyName: String,
+  val nearbyAddr: String,
+  val cachedWebui: Bytes
 )
+
+private fun loadWebuiBytes(seq: &mut SeqGen, webuiPath: &String): Bytes {
+  if (strToBytes(webuiPath).len == 0u64) { return Bytes() }
+  var out = Bytes.zeros(262144u64)
+  val n = luna_file_read_abs(seq.next(), strToBytes(webuiPath), out)
+  if (n > 0u64 && n != SHIM_ERR && n <= out.len) {
+    return copyBytes(out.sub(0u64, n))
+  }
+  Bytes()
+}
+
+private fun findCameraIfIndex(seq: &mut SeqGen, wifiIf: &String, fallbackIdx: U64): U64 {
+  val adapters = listNetworkAdapters(seq)
+  for (i in 0u64 until adapters.len) {
+    val a = adapters[i].share()
+    if (a.ipv4.startsWith("192.168.42.") && (wifiIf.utf8.len == 0u64 || a.name == wifiIf)) {
+      return a.ifIndex
+    }
+  }
+  for (i in 0u64 until adapters.len) {
+    val a = adapters[i].share()
+    if (a.ipv4.startsWith("192.168.42.")) {
+      return a.ifIndex
+    }
+  }
+  fallbackIdx
+}
+
+private fun hasCameraSubnet(seq: &mut SeqGen, wifiIf: &String): U64 {
+  val adapters = listNetworkAdapters(seq)
+  for (i in 0u64 until adapters.len) {
+    val a = adapters[i].share()
+    if (a.ipv4.startsWith("192.168.42.") && (wifiIf.utf8.len == 0u64 || a.name == wifiIf)) {
+      return a.ifIndex
+    }
+  }
+  0u64
+}
 
 fun engineStart(seq: &mut SeqGen, cfg: DaemonConfig): DaemonEngine {
   val opts = videoPipelineDefault()
@@ -112,11 +169,18 @@ fun engineStart(seq: &mut SeqGen, cfg: DaemonConfig): DaemonEngine {
   var link = cameraLinkNew(cfg.isTeleLens)
   var parser = ucd2ParserNew()
   val hostCopy = cfg.cameraIp.share()
-  var ignConn = link.connectAndStart(parser, seq, hostCopy, cfg.port, cfg.ifIndex)
+  val camIdx = findCameraIfIndex(seq, cfg.wifiIf, cfg.ifIndex)
+  if (!cfg.autoConnect || camIdx > 0u64) {
+    var ignConn = link.connectAndStart(parser, seq, hostCopy, cfg.port, camIdx)
+  }
 
   val now = luna_wall_ms(seq.next())
   val initNv12 = generateStubNv12Frame(dec.width, dec.height, 0u64)
-  val metrics = EngineMetrics(shm, 0u64, v4l, ndiH, false, false, false, now, 0u64, 0u64, 0u64, 0u64, now, false)
+  val metrics = EngineMetrics(
+    shm, 0u64, v4l, ndiH, false, false, false, now, 0u64, 0u64, 0u64, 0u64, now, false,
+    false, 0u64, 0u64, 0u64
+  )
+  val webBytes = loadWebuiBytes(seq, cfg.webuiPath)
 
   DaemonEngine(
     cfg,
@@ -130,11 +194,76 @@ fun engineStart(seq: &mut SeqGen, cfg: DaemonConfig): DaemonEngine {
     Buf<LunaClipInfo>(),
     Buf<U8>(),
     initNv12,
-    metrics
+    metrics,
+    "",
+    "",
+    webBytes
   )
 }
 
-fun DaemonEngine.tick(&mut this, seq: &mut SeqGen, timeoutMs: U64) {
+fun DaemonEngine.tryWakeAndConnect(&mut this, seq: &mut SeqGen, rng: &mut Rng): Bool {
+  if (this.link.connected) { return true }
+  val now = luna_wall_ms(seq.next())
+  var link = this.link
+  var parser = this.parser.share()
+  var metrics = this.metrics.copy(lastAutoConnectMs = now)
+  var nName = this.nearbyName.share()
+  var nAddr = this.nearbyAddr.share()
+  val hostCopy = this.config.cameraIp.share()
+
+  val existingIdx = hasCameraSubnet(seq, this.config.wifiIf)
+  if (existingIdx > 0u64) {
+    val okDirect = link.connectAndStart(parser, seq, hostCopy, this.config.port, existingIdx)
+    if (okDirect) {
+      this = DaemonEngine(
+        this.config.share(), link, parser, this.decoder.share(), this.parkedDetector,
+        this.replay.share(), this.patrol, this.presets.share(), this.clips.share(),
+        this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cachedWebui.share()
+      )
+      return true
+    }
+  }
+
+  val targetAddr = if (this.config.bleAddr.utf8.len > 0u64) { this.config.bleAddr.share() } else { nAddr.share() }
+  var randPriv = Bytes.zeros(32u64)
+  var randNonce = Bytes.zeros(12u64)
+  var ign1 = rng.fill(randPriv)
+  var ign2 = rng.fill(randNonce)
+  val pr = blePairAndReadWifi(seq, this.config.bleHelper, targetAddr, "LunaBridge", randPriv, randNonce)
+  if (!pr.ok) {
+    this = DaemonEngine(
+      this.config.share(), link, parser, this.decoder.share(), this.parkedDetector,
+      this.replay.share(), this.patrol, this.presets.share(), this.clips.share(),
+      this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cachedWebui.share()
+    )
+    return false
+  }
+
+  metrics = metrics.copy(nearby = true)
+  if (pr.ssid.utf8.len > 0u64) { nName = pr.ssid.share() }
+  val _joined = joinCameraWifi(seq, this.config.wifiIf, pr.ssid, pr.password)
+
+  var camIdx = 0u64
+  var waitTry = 0u32
+  while (waitTry < 12u32) decreases (12u32 - waitTry) {
+    waitTry = waitTry + 1u32
+    camIdx = hasCameraSubnet(seq, this.config.wifiIf)
+    if (camIdx > 0u64) { break }
+    var ignW = luna_sleep_ms(seq.next(), 350u64)
+  }
+  if (camIdx == 0u64) {
+    camIdx = findCameraIfIndex(seq, this.config.wifiIf, this.config.ifIndex)
+  }
+  val okConn = link.connectAndStart(parser, seq, hostCopy, this.config.port, camIdx)
+  this = DaemonEngine(
+    this.config.share(), link, parser, this.decoder.share(), this.parkedDetector,
+    this.replay.share(), this.patrol, this.presets.share(), this.clips.share(),
+    this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cachedWebui.share()
+  )
+  okConn
+}
+
+fun DaemonEngine.tick(&mut this, seq: &mut SeqGen, rng: &mut Rng, timeoutMs: U64) {
   var link = this.link
   var parser = this.parser.share()
   var clips = this.clips.share()
@@ -145,6 +274,8 @@ fun DaemonEngine.tick(&mut this, seq: &mut SeqGen, timeoutMs: U64) {
   var patrol = this.patrol
   var metrics = this.metrics
   var latest = this.latestNv12.share()
+  var nName = this.nearbyName.share()
+  var nAddr = this.nearbyAddr.share()
 
   val videoEvents = link.poll(parser, clips, recFile, seq, timeoutMs)
   val now = luna_wall_ms(seq.next())
@@ -156,7 +287,10 @@ fun DaemonEngine.tick(&mut this, seq: &mut SeqGen, timeoutMs: U64) {
     if (nvOpt != null) {
       val nv12 = nvOpt
       latest = nv12.share()
-      val isParked = parkedDet.feed(nv12, dec.width, dec.height, dec.width)
+      var isParked = metrics.parked
+      if ((metrics.framesDecoded % 15u64) == 0u64) {
+        isParked = parkedDet.feed(nv12, dec.width, dec.height, dec.width)
+      }
       var newShmSeq = metrics.shmWriteSeq
       if (metrics.shmHandle != 0u64) {
         val wr = luna_shm_write_frame(seq.next(), metrics.shmHandle, nv12, ev.timestampMs, metrics.framesDecoded)
@@ -197,6 +331,47 @@ fun DaemonEngine.tick(&mut this, seq: &mut SeqGen, timeoutMs: U64) {
     metrics = metrics.copy(lastPatrolTickMs = now)
   }
 
+  if (!link.connected && this.config.autoConnect) {
+    val scanDue = metrics.lastProximityScanMs == 0u64 || (now -% metrics.lastProximityScanMs >= 8000u64)
+    if (scanDue) {
+      metrics = metrics.copy(lastProximityScanMs = now)
+      val cands = bleScanCameras(seq, this.config.bleHelper, 2u64)
+      if (cands.items.len > 0u64) {
+        metrics = metrics.copy(nearby = true)
+        nAddr = cands.items[0u64].address.share()
+        nName = cands.items[0u64].name.share()
+      } else {
+        metrics = metrics.copy(nearby = false)
+      }
+    }
+    this = DaemonEngine(
+      this.config.share(),
+      link,
+      parser,
+      dec,
+      parkedDet,
+      replay,
+      patrol,
+      this.presets.share(),
+      clips,
+      recFile,
+      latest,
+      metrics,
+      nName,
+      nAddr,
+      this.cachedWebui.share()
+    )
+    val vcamHot = metrics.lastVcamDemandMs > 0u64 && (now -% metrics.lastVcamDemandMs < 5000u64)
+    val connectDue = (metrics.nearby || this.config.bleAddr.utf8.len > 0u64) &&
+      (metrics.lastAutoConnectMs == 0u64 ||
+       (now -% metrics.lastAutoConnectMs >= 12000u64) ||
+       (vcamHot && (now -% metrics.lastAutoConnectMs >= 5000u64)))
+    if (connectDue) {
+      val _okConn = this.tryWakeAndConnect(seq, rng)
+    }
+    return
+  }
+
   this = DaemonEngine(
     this.config.share(),
     link,
@@ -209,7 +384,10 @@ fun DaemonEngine.tick(&mut this, seq: &mut SeqGen, timeoutMs: U64) {
     clips,
     recFile,
     latest,
-    metrics
+    metrics,
+    nName,
+    nAddr,
+    this.cachedWebui.share()
   )
 }
 
@@ -240,7 +418,10 @@ fun DaemonEngine.shutdown(&mut this, seq: &mut SeqGen) {
     this.clips.share(),
     this.recordingFile.share(),
     this.latestNv12.share(),
-    m.copy(shmHandle = 0u64, v4l2Handle = 0u64, ndiHandle = 0u64, shutdownRequested = true)
+    m.copy(shmHandle = 0u64, v4l2Handle = 0u64, ndiHandle = 0u64, shutdownRequested = true),
+    this.nearbyName.share(),
+    this.nearbyAddr.share(),
+    this.cachedWebui.share()
   )
 }
 
@@ -252,8 +433,11 @@ private fun fallbackIndexHtml(): Bytes {
   b
 }
 
-fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): HttpResponse {
+fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &HttpRequest): HttpResponse {
   if (req.method == "GET" && (req.path == "/" || req.path == "/index.html")) {
+    if (this.cachedWebui.len > 0u64) {
+      return httpHtmlOk(this.cachedWebui)
+    }
     var out = Bytes.zeros(262144u64)
     val n = luna_file_read_abs(seq.next(), strToBytes(this.config.webuiPath), out)
     if (n > 0u64 && n != SHIM_ERR && n <= out.len) {
@@ -265,6 +449,8 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
   if (req.method == "GET" && req.path == "/api/status") {
     val ip = this.config.cameraIp.share()
     val shm = this.config.shmName.share()
+    val nName = this.nearbyName.share()
+    val nAddr = this.nearbyAddr.share()
     val j = buildStatusJson(
       ip,
       this.config.port,
@@ -277,7 +463,11 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
       this.metrics.ndiTally,
       this.metrics.parked,
       this.metrics.patrolActive,
-      this.metrics.fps
+      this.metrics.fps,
+      this.metrics.nearby,
+      nName,
+      nAddr,
+      this.config.autoConnect
     )
     return httpJsonOk(j)
   }
@@ -289,12 +479,46 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
   }
 
   if (req.method == "GET" && req.path == "/frame.nv12") {
+    val now = luna_wall_ms(seq.next())
+    if (this.metrics.lastVcamDemandMs == 0u64 || (now -% this.metrics.lastVcamDemandMs >= 1000u64)) {
+      val m = this.metrics.copy(lastVcamDemandMs = now)
+      this = DaemonEngine(
+        this.config.share(), this.link, this.parser.share(), this.decoder.share(), this.parkedDetector,
+        this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(),
+        this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share()
+      )
+    }
+    val since = parseQuerySince(req.query)
+    if (since > 0u64 && since == this.metrics.shmWriteSeq) {
+      return httpNotModified()
+    }
     var pkt = Bytes()
     pkt.pushLe32(this.decoder.width)
     pkt.pushLe32(this.decoder.height)
     pkt.pushLe64(this.metrics.shmWriteSeq)
     pkt.append(this.latestNv12)
     return HttpResponse(200u32, "application/octet-stream", pkt)
+  }
+
+  if (req.method == "POST" && req.path == "/api/connect") {
+    val _ok = this.tryWakeAndConnect(seq, rng)
+    var obj = jsonObject()
+    obj = obj.with("ok", jsonBool(true))
+    obj = obj.with("connected", jsonBool(this.link.connected))
+    obj = obj.with("nearbyName", jsonStr(this.nearbyName.share()))
+    val txt = obj.stringify()
+    return httpJsonOk(strToBytes(txt))
+  }
+
+  if (req.method == "POST" && req.path == "/api/disconnect") {
+    var link = this.link
+    link.sendStopLiveAndDisconnect(seq)
+    this = DaemonEngine(
+      this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector,
+      this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(),
+      this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share()
+    )
+    return httpJsonOk(b"{\"ok\":true,\"connected\":false}")
   }
 
   if (req.method == "GET" && req.path == "/mjpeg") {
@@ -324,7 +548,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
     } else {
       var ignC = link.sendCommand(seq, CMD_GIMBAL_CONTROL, gimbalBackCenterBody())
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -334,7 +558,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
     val camZ = toCameraZoom(z.zoom, z.isTele)
     var ignZ = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, setZoomBody(camZ, FUNCTION_MODE_VIDEO))
     link = link.copy(zoom = z.zoom, isTeleLens = z.isTele)
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -361,7 +585,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
       }
       link = link.copy(tracking = true)
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -375,7 +599,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
       var ignT = link.sendCommand(seq, CMD_OPEN_TRACKING, trackOpenBody(FUNCTION_MODE_VIDEO))
       link = link.copy(tracking = true)
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -404,7 +628,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
         var ignP2 = link.sendCommand(seq, CMD_GIMBAL_CONTROL, gimbalBackCenterBody())
       }
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, list, this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, list, this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -424,7 +648,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
       m = m.copy(patrolActive = false)
       var ignSt = link.sendCommand(seq, CMD_GIMBAL_CONTROL, gimbalStickBody(0i32, 0i32))
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), pat, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), m)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), pat, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -441,7 +665,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
       pat = patrolRunnerNew(a, b, PatrolSettings(1u32, 2u32, 20.0, 4.0, 0.8))
       m = m.copy(patrolActive = true, lastPatrolTickMs = luna_wall_ms(seq.next()))
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), pat, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), m)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), pat, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -455,7 +679,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
       var ignR2 = link.sendCommand(seq, CMD_STOP_CAPTURE, stopCaptureBody(FUNCTION_MODE_VIDEO))
       link = link.copy(recording = false)
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -468,7 +692,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
       var ignR1 = link.sendCommand(seq, CMD_START_CAPTURE, startCaptureBody(FUNCTION_MODE_VIDEO))
       link = link.copy(recording = true)
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -501,7 +725,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
     var link = this.link
     var ignI = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, imageSettingsSetBody(nextImg, FUNCTION_MODE_VIDEO, false))
     link = link.copy(image = nextImg)
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true}")
   }
 
@@ -510,7 +734,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
     if (this.clips.len == 0u64 && link.connected) {
       var ignFl = link.sendCommand(seq, CMD_GET_FILE_INFO_LIST, buildGetFileListBody(MEDIA_TYPE_VIDEO_AND_PHOTO, 0u64, FILE_LIST_DEFAULT_PAGE_SIZE, CARD_LOC_CAMERA_SD))
     }
-    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics)
+    this = DaemonEngine(this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), this.metrics, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(buildClipsJson(this.clips))
   }
 
@@ -542,7 +766,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
 
   if (req.method == "POST" && req.path == "/api/shutdown") {
     val m = this.metrics.copy(shutdownRequested = true)
-    this = DaemonEngine(this.config.share(), this.link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), m)
+    this = DaemonEngine(this.config.share(), this.link, this.parser.share(), this.decoder.share(), this.parkedDetector, this.replay.share(), this.patrol, this.presets.share(), this.clips.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cachedWebui.share())
     return httpJsonOk(b"{\"ok\":true,\"shutdown\":true}")
   }
 

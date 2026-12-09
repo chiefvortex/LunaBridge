@@ -41,6 +41,7 @@ fun httpJsonOk(json: &Bytes): HttpResponse = HttpResponse(200u32, "application/j
 fun httpTextOk(txt: &Bytes): HttpResponse = HttpResponse(200u32, "text/plain; charset=utf-8", copyBytes(txt))
 fun httpHtmlOk(html: &Bytes): HttpResponse = HttpResponse(200u32, "text/html; charset=utf-8", copyBytes(html))
 fun httpPngOk(png: &Bytes): HttpResponse = HttpResponse(200u32, "image/png", copyBytes(png))
+fun httpNotModified(): HttpResponse = HttpResponse(304u32, "application/octet-stream", Bytes())
 fun httpNotFound(): HttpResponse = HttpResponse(404u32, "application/json", copyBytes(b"{\"ok\":false,\"error\":\"not_found\"}"))
 
 private fun jsonOptStr(v: &JsonValue, key: &String, defVal: String): String {
@@ -147,7 +148,10 @@ fun encodeHttpResponse(resp: &HttpResponse): Bytes {
   out.append(b"HTTP/1.1 ")
   strFmtU64(out, resp.statusCode.toU64())
   if (resp.statusCode == 200u32) { out.append(b" OK\r\n") }
-  else if (resp.statusCode == 400u32) { out.append(b" Bad Request\r\n") }
+  else if (resp.statusCode == 304u32) {
+    out.append(b" Not Modified\r\nContent-Length: 0\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n")
+    return out
+  } else if (resp.statusCode == 400u32) { out.append(b" Bad Request\r\n") }
   else { out.append(b" Not Found\r\n") }
   out.append(b"Content-Type: ")
   appendStr(out, resp.contentType)
@@ -156,6 +160,23 @@ fun encodeHttpResponse(resp: &HttpResponse): Bytes {
   out.append(b"\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n")
   out.append(resp.body)
   out
+}
+
+fun parseQuerySince(query: &String): U64 {
+  if (query.utf8.len == 0u64) { return 0u64 }
+  val parts = query.split("&")
+  for (i in 0u64 until parts.size()) {
+    val kv = parts.at(i)
+    if (kv.startsWith("since=")) {
+      val numStr = kv.split("=").at(1u64)
+      val r = parseU64(numStr, 10u32)
+      when (r) {
+        is Ok -> { return r.value }
+        is Err -> {}
+      }
+    }
+  }
+  0u64
 }
 
 data PresetRouteMatch(val matched: Bool, val slot: U32, val isSave: Bool)
@@ -320,7 +341,11 @@ fun buildStatusJson(
   ndiTally: Bool,
   parked: Bool,
   patrolActive: Bool,
-  fps: U64
+  fps: U64,
+  nearby: Bool,
+  nearbyName: &String,
+  nearbyAddr: &String,
+  autoConnect: Bool
 ): Bytes {
   var boxObj = jsonNull()
   if (link.tracking && link.trackData.rect.ok) {
@@ -334,6 +359,10 @@ fun buildStatusJson(
   var root = jsonObject()
   root = root.with("ok", jsonBool(true))
   root = root.with("connected", jsonBool(link.connected))
+  root = root.with("nearby", jsonBool(nearby))
+  root = root.with("nearbyName", jsonStr(nearbyName.share()))
+  root = root.with("nearbyAddr", jsonStr(nearbyAddr.share()))
+  root = root.with("autoConnect", jsonBool(autoConnect))
   root = root.with("cameraIp", jsonStr(cameraIp.share()))
   root = root.with("port", jsonNum(port.toF64()))
   root = root.with("shmName", jsonStr(shmName.share()))

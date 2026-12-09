@@ -6,6 +6,7 @@ partial fun main(io: Io) {
   var out = io.out
   var err = io.err
   var net = io.net
+  var rng = io.rng
   val args = io.args
-  runDaemon(out, err, net, args)
+  runDaemon(out, err, net, rng, args)
 }
