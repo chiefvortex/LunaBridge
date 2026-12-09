@@ -39,6 +39,9 @@ fun main(io: Io) {
   assertTrue(err, snapResp.statusCode == 200u32 && snapResp.body.len > 8u64, b"/snapshot.png empty")
   assertTrue(err, snapResp.body[0u64] == 0x89u8, b"/snapshot.png missing PNG magic")
 
+  val nv12Resp = eng.handleHttp(seq, HttpRequest("GET", "/frame.nv12", "", Bytes()))
+  assertTrue(err, nv12Resp.statusCode == 200u32 && nv12Resp.body.len == 16u64 +% nv12FrameBytes(1280u64, 720u64), b"/frame.nv12 size mismatch")
+
   val presetSave = eng.handleHttp(seq, HttpRequest("POST", "/api/preset/1/save", "", b"{}"))
   assertTrue(err, presetSave.statusCode == 200u32, b"/api/preset/1/save failed")
 

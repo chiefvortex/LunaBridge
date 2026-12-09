@@ -4,7 +4,116 @@ import CoreVideo
 import CoreMedia
 import os.log
 
-private let logger = Logger(subsystem: "com.lunabridge.daemon.camera", category: "CMIOExtension")
+private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.lunabridge.daemon.camera", category: "CMIOExtension")
+
+private final class LoopbackFrameClient {
+    struct Frame {
+        let width: Int
+        let height: Int
+        let seq: UInt64
+        let nv12: Data
+    }
+
+    private let url: URL
+    private let session: URLSession
+    private let lock = NSLock()
+    private var latest: Frame?
+    private var inFlight = false
+    private var pollTimer: DispatchSourceTimer?
+    private let pollQueue = DispatchQueue(label: "com.lunabridge.vcam.http", qos: .userInteractive)
+
+    init(urlString: String = "http://127.0.0.1:8421/frame.nv12") {
+        self.url = URL(string: urlString)!
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 0.4
+        cfg.timeoutIntervalForResource = 0.5
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        self.session = URLSession(configuration: cfg)
+    }
+
+    func start() {
+        lock.lock()
+        let already = pollTimer != nil
+        lock.unlock()
+        guard !already else { return }
+
+        let timer = DispatchSource.makeTimerSource(queue: pollQueue)
+        timer.schedule(deadline: .now(), repeating: .nanoseconds(33_333_333), leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in
+            self?.fetchOnce()
+        }
+        lock.lock()
+        pollTimer = timer
+        lock.unlock()
+        timer.resume()
+    }
+
+    func stop() {
+        lock.lock()
+        let timer = pollTimer
+        pollTimer = nil
+        latest = nil
+        lock.unlock()
+        timer?.cancel()
+    }
+
+    func currentFrame() -> Frame? {
+        lock.lock()
+        let f = latest
+        lock.unlock()
+        return f
+    }
+
+    private func fetchOnce() {
+        lock.lock()
+        if inFlight {
+            lock.unlock()
+            return
+        }
+        inFlight = true
+        lock.unlock()
+
+        let task = session.dataTask(with: url) { [weak self] data, resp, _ in
+            guard let self = self else { return }
+            defer {
+                self.lock.lock()
+                self.inFlight = false
+                self.lock.unlock()
+            }
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200,
+                  let data = data, data.count > 16 else {
+                return
+            }
+            let w = Int(Self.readLE32(data, offset: 0))
+            let h = Int(Self.readLE32(data, offset: 4))
+            let seq = Self.readLE64(data, offset: 8)
+            guard w >= 160, h >= 120, w <= 3840, h <= 2160 else { return }
+            let expected = w * h * 3 / 2
+            guard data.count >= 16 + expected else { return }
+            let payload = data.subdata(in: 16..<(16 + expected))
+            self.lock.lock()
+            self.latest = Frame(width: w, height: h, seq: seq, nv12: payload)
+            self.lock.unlock()
+        }
+        task.resume()
+    }
+
+    private static func readLE32(_ d: Data, offset: Int) -> UInt32 {
+        UInt32(d[offset]) |
+        (UInt32(d[offset + 1]) << 8) |
+        (UInt32(d[offset + 2]) << 16) |
+        (UInt32(d[offset + 3]) << 24)
+    }
+
+    private static func readLE64(_ d: Data, offset: Int) -> UInt64 {
+        var v: UInt64 = 0
+        for i in 0..<8 {
+            v |= UInt64(d[offset + i]) << UInt64(i * 8)
+        }
+        return v
+    }
+}
 
 final class LunaStreamSource: NSObject, CMIOExtensionStreamSource {
     private(set) var stream: CMIOExtensionStream!
@@ -70,10 +179,11 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private var streamingClients = 0
     private let lock = NSLock()
     private let ringReader = RingReader(shmName: "LunaBridgeFrames")
+    private let loopbackClient = LoopbackFrameClient()
     private var nv12Scratch = Data()
     private var standbyBuffer: CVPixelBuffer?
-    private let width = 1920
-    private let height = 1080
+    private let width = 1280
+    private let height = 720
     private var formatDescription: CMVideoFormatDescription!
 
     init(localizedName: String) {
@@ -136,6 +246,7 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
         lock.unlock()
         guard shouldStart else { return }
 
+        loopbackClient.start()
         let src = DispatchSource.makeTimerSource(queue: timerQueue)
         src.schedule(deadline: .now(), repeating: .nanoseconds(33_333_333), leeway: .milliseconds(2))
         src.setEventHandler { [weak self] in
@@ -153,6 +264,7 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
         if shouldStop {
             timer?.cancel()
             timer = nil
+            loopbackClient.stop()
         }
     }
 
@@ -185,15 +297,15 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
         return buf
     }
 
-    private func buildPixelBufferFromNV12(meta: RingReader.FrameMetadata, data: Data) -> CVPixelBuffer? {
+    private func buildPixelBufferFromNV12(width frameWidth: Int, height frameHeight: Int, stride srcStride: Int, data: Data) -> CVPixelBuffer? {
         var pb: CVPixelBuffer?
         let attrs: [String: Any] = [
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ]
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,
-            meta.width,
-            meta.height,
+            frameWidth,
+            frameHeight,
             kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             attrs as CFDictionary,
             &pb
@@ -204,18 +316,16 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
             guard let srcBase = raw.baseAddress else { return }
             if let yDst = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
                 let dstStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
-                let srcStride = meta.stride
                 let copyRow = min(dstStride, srcStride)
-                for row in 0..<meta.height {
+                for row in 0..<frameHeight {
                     memcpy(yDst.advanced(by: row * dstStride), srcBase.advanced(by: row * srcStride), copyRow)
                 }
             }
             if let uvDst = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
                 let dstStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
-                let srcStride = meta.stride
                 let copyRow = min(dstStride, srcStride)
-                let yBytes = meta.stride * meta.height
-                let uvRows = meta.height / 2
+                let yBytes = srcStride * frameHeight
+                let uvRows = frameHeight / 2
                 for row in 0..<uvRows {
                     if yBytes + row * srcStride + copyRow <= data.count {
                         memcpy(uvDst.advanced(by: row * dstStride), srcBase.advanced(by: yBytes + row * srcStride), copyRow)
@@ -229,8 +339,20 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
 
     private func emitFrame() {
         var pixelBuffer: CVPixelBuffer?
-        if let meta = ringReader.readLatestNV12(into: &nv12Scratch) {
-            pixelBuffer = buildPixelBufferFromNV12(meta: meta, data: nv12Scratch)
+        if let frame = loopbackClient.currentFrame() {
+            pixelBuffer = buildPixelBufferFromNV12(
+                width: frame.width,
+                height: frame.height,
+                stride: frame.width,
+                data: frame.nv12
+            )
+        } else if let meta = ringReader.readLatestNV12(into: &nv12Scratch) {
+            pixelBuffer = buildPixelBufferFromNV12(
+                width: meta.width,
+                height: meta.height,
+                stride: meta.stride,
+                data: nv12Scratch
+            )
         }
         if pixelBuffer == nil {
             pixelBuffer = ensureStandbyPixelBuffer()

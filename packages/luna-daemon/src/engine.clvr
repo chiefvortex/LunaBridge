@@ -288,6 +288,15 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
     return httpPngOk(png)
   }
 
+  if (req.method == "GET" && req.path == "/frame.nv12") {
+    var pkt = Bytes()
+    pkt.pushLe32(this.decoder.width)
+    pkt.pushLe32(this.decoder.height)
+    pkt.pushLe64(this.metrics.shmWriteSeq)
+    pkt.append(this.latestNv12)
+    return HttpResponse(200u32, "application/octet-stream", pkt)
+  }
+
   if (req.method == "GET" && req.path == "/mjpeg") {
     val rgb = nv12ToRgb24(this.latestNv12, this.decoder.width, this.decoder.height, this.decoder.width)
     val png = pngEncodeRgb24(this.decoder.width, this.decoder.height, rgb)

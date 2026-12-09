@@ -43,7 +43,7 @@ vt-macos:
 vcam-macos:
 	@mkdir -p $(BUILD_DIR)
 	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/RingReader.swift native/macos-vcam/LunaCameraProvider.swift
-	$(SWIFTC) -typecheck native/macos-vcam/LunaBridgeHostApp.swift
+	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/LunaBridgeHostApp.swift
 	$(SWIFTC) -emit-object -parse-as-library native/macos-vcam/RingReader.swift -o $(BUILD_DIR)/RingReader.o
 
 prove:

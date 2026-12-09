@@ -6,7 +6,7 @@ dep luna.daemon
   def luna/daemon::DaemonConfig data code=sha256:f782586e3fa6df3f23a6c7fc6a41a6fc67e561af4a6a017b64aafb3c2b24cf81 spec=sha256:ec177c784ef407d2eb868bd5dff592b7f25ab4d38d939bcba443c970965b734c
   def luna/daemon::DaemonConfig$share fun code=sha256:9ed27433eb0aba91c5168dda2595ad5fb125b19b149efe245d0068d80b125d16 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&luna/daemon::DaemonConfig): luna/daemon::DaemonConfig
   def luna/daemon::DaemonEngine data code=sha256:33cd996838e496d7656e2be8260c42e8f11bff05e96e3342114673a606accc5a spec=sha256:4b52f096d300b12cd784332907474a1731e443565a52980d3c1a916d02eb68d1
-  def luna/daemon::DaemonEngine$handleHttp fun code=sha256:20e9767b80eef875038890fd63b6a1352c47cc48f6208ad227c8004260100bff spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut luna/daemon::DaemonEngine, &mut luna/platform::SeqGen, &luna/daemon::HttpRequest): luna/daemon::HttpResponse
+  def luna/daemon::DaemonEngine$handleHttp fun code=sha256:6d6e2e5d9b58d65933d24b0a8bf8a22bae8d74f4c68d22a438468df008c64454 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut luna/daemon::DaemonEngine, &mut luna/platform::SeqGen, &luna/daemon::HttpRequest): luna/daemon::HttpResponse
   def luna/daemon::DaemonEngine$shutdown fun code=sha256:93b425c8f24d6dabf77fed8746447ad4989f409707e970609381e41d2558584f spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut luna/daemon::DaemonEngine, &mut luna/platform::SeqGen): Unit
   def luna/daemon::DaemonEngine$tick fun code=sha256:483b8f3a4dc6090ee91662755ff8e6d002d90f083c6a8bfced8d3cb4ff3d82da spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&mut luna/daemon::DaemonEngine, &mut luna/platform::SeqGen, U64): Unit
   def luna/daemon::EngineMetrics data code=sha256:d4a662c95ce98ea3951ed80464fb69f03506b916b0baac108f6f82ead56f5dff spec=sha256:b8cd837469b9a5d7580ea77a625aa5381cc1e2babef55978a1146ded6105fd73
@@ -52,7 +52,7 @@ dep luna.daemon
   def luna/daemon::parseReplaySecondsJson fun code=sha256:260285a7514b32e3ae39145ead9ad49179c1be414a08fa955f52ca6b3006902f spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): U64
   def luna/daemon::parseTrackingJson fun code=sha256:333f5011bc054ba3068be35285f1a569a8d0fef52f2db2f817814a19af6c53da spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/daemon::TrackCmdInput
   def luna/daemon::parseZoomJson fun code=sha256:0e522f03e7e5d90f9e60163e3141cd5cbec73199e19da848b54d1e2d4787db6e spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/daemon::ZoomCmdInput
-  def luna/daemon::runDaemon fun code=sha256:728110b0c45a312dc24cb7cabe3262b9a8a5907639819be5c717aee4cd1ecd66 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut OutLog, &mut OutLog, &mut NetAt, &Args): Unit
+  def luna/daemon::runDaemon fun code=sha256:2faddcc092b6e158b5c03b838596640e554b476f3c34a149eb096b4bffde0fa3 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut OutLog, &mut OutLog, &mut NetAt, &Args): Unit
   def luna/daemon::strToBytes fun code=sha256:aa107458a1739c6ba5ac826689560e5dbafcc3e75e0e54311810d9dc299eef94 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bytes
   intrinsic prim.float
 dep luna.platform

@@ -1,0 +1,334 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* LunaBridgeHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* LunaBridgeHostApp.swift */; };
+		A10000020000000000000002 /* LunaCameraProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000020000000000000002 /* LunaCameraProvider.swift */; };
+		A10000030000000000000003 /* RingReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000003 /* RingReader.swift */; };
+		A10000040000000000000004 /* LunaBridgeCameraExtension.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = C10000020000000000000002 /* LunaBridgeCameraExtension.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A10000050000000000000005 /* SystemExtensions.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000080000000000000008 /* SystemExtensions.framework */; };
+		A10000060000000000000006 /* CoreMediaIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000090000000000000009 /* CoreMediaIO.framework */; };
+		A10000070000000000000007 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000100000000000000010 /* CoreMedia.framework */; };
+		A10000080000000000000008 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000110000000000000011 /* CoreVideo.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		D10000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F10000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E10000020000000000000002;
+			remoteInfo = LunaBridgeCameraExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		D20000010000000000000001 /* Embed System Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/SystemExtensions;
+			dstSubfolderSpec = 1;
+			files = (
+				A10000040000000000000004 /* LunaBridgeCameraExtension.systemextension in Embed System Extensions */,
+			);
+			name = "Embed System Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		B10000010000000000000001 /* LunaBridgeHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LunaBridgeHostApp.swift; sourceTree = "<group>"; };
+		B10000020000000000000002 /* LunaCameraProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LunaCameraProvider.swift; sourceTree = "<group>"; };
+		B10000030000000000000003 /* RingReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RingReader.swift; sourceTree = "<group>"; };
+		B10000040000000000000004 /* Host-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Host-Info.plist"; sourceTree = "<group>"; };
+		B10000050000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000060000000000000006 /* LunaBridgeHost.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LunaBridgeHost.entitlements; sourceTree = "<group>"; };
+		B10000070000000000000007 /* LunaCameraExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = LunaCameraExtension.entitlements; sourceTree = "<group>"; };
+		B10000080000000000000008 /* SystemExtensions.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemExtensions.framework; path = System/Library/Frameworks/SystemExtensions.framework; sourceTree = SDKROOT; };
+		B10000090000000000000009 /* CoreMediaIO.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMediaIO.framework; path = System/Library/Frameworks/CoreMediaIO.framework; sourceTree = SDKROOT; };
+		B10000100000000000000010 /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
+		B10000110000000000000011 /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
+		C10000010000000000000001 /* LunaBridge Virtual Camera.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "LunaBridge Virtual Camera.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		C10000020000000000000002 /* LunaBridgeCameraExtension.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = LunaBridgeCameraExtension.systemextension; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		D30000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000050000000000000005 /* SystemExtensions.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D30000020000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000060000000000000006 /* CoreMediaIO.framework in Frameworks */,
+				A10000070000000000000007 /* CoreMedia.framework in Frameworks */,
+				A10000080000000000000008 /* CoreVideo.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G10000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000001 /* LunaBridgeHostApp.swift */,
+				B10000020000000000000002 /* LunaCameraProvider.swift */,
+				B10000030000000000000003 /* RingReader.swift */,
+				B10000040000000000000004 /* Host-Info.plist */,
+				B10000050000000000000005 /* Info.plist */,
+				B10000060000000000000006 /* LunaBridgeHost.entitlements */,
+				B10000070000000000000007 /* LunaCameraExtension.entitlements */,
+				G10000020000000000000002 /* Frameworks */,
+				G10000030000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G10000020000000000000002 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B10000080000000000000008 /* SystemExtensions.framework */,
+				B10000090000000000000009 /* CoreMediaIO.framework */,
+				B10000100000000000000010 /* CoreMedia.framework */,
+				B10000110000000000000011 /* CoreVideo.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		G10000030000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C10000010000000000000001 /* LunaBridge Virtual Camera.app */,
+				C10000020000000000000002 /* LunaBridgeCameraExtension.systemextension */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		E10000010000000000000001 /* LunaBridgeVirtualCamera */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E20000010000000000000001 /* Build configuration list for PBXNativeTarget "LunaBridgeVirtualCamera" */;
+			buildPhases = (
+				D40000010000000000000001 /* Sources */,
+				D30000010000000000000001 /* Frameworks */,
+				D20000010000000000000001 /* Embed System Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D50000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = LunaBridgeVirtualCamera;
+			productName = "LunaBridge Virtual Camera";
+			productReference = C10000010000000000000001 /* LunaBridge Virtual Camera.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E10000020000000000000002 /* LunaBridgeCameraExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E20000020000000000000002 /* Build configuration list for PBXNativeTarget "LunaBridgeCameraExtension" */;
+			buildPhases = (
+				D40000020000000000000002 /* Sources */,
+				D30000020000000000000002 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LunaBridgeCameraExtension;
+			productName = LunaBridgeCameraExtension;
+			productReference = C10000020000000000000002 /* LunaBridgeCameraExtension.systemextension */;
+			productType = "com.apple.product-type.system-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F10000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = E20000030000000000000003 /* Build configuration list for PBXProject "LunaBridgeVCam" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+			);
+			mainGroup = G10000010000000000000001;
+			productRefGroup = G10000030000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				E10000010000000000000001 /* LunaBridgeVirtualCamera */,
+				E10000020000000000000002 /* LunaBridgeCameraExtension */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		D40000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* LunaBridgeHostApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D40000020000000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000020000000000000002 /* LunaCameraProvider.swift in Sources */,
+				A10000030000000000000003 /* RingReader.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D50000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E10000020000000000000002 /* LunaBridgeCameraExtension */;
+			targetProxy = D10000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		C20000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				LUNABRIDGE_HOST_BUNDLE_ID = org.lunabridge.vcam;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		C20000020000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				LUNABRIDGE_HOST_BUNDLE_ID = org.lunabridge.vcam;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				SDKROOT = macosx;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		C20000030000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LunaBridgeHost.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				INFOPLIST_FILE = "Host-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(LUNABRIDGE_HOST_BUNDLE_ID)";
+				PRODUCT_NAME = "LunaBridge Virtual Camera";
+			};
+			name = Debug;
+		};
+		C20000040000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LunaBridgeHost.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				INFOPLIST_FILE = "Host-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(LUNABRIDGE_HOST_BUNDLE_ID)";
+				PRODUCT_NAME = "LunaBridge Virtual Camera";
+			};
+			name = Release;
+		};
+		C20000050000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LunaCameraExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(LUNABRIDGE_HOST_BUNDLE_ID).camera";
+				PRODUCT_MODULE_NAME = LunaBridgeCameraExtension;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		C20000060000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = LunaCameraExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				INFOPLIST_FILE = Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(LUNABRIDGE_HOST_BUNDLE_ID).camera";
+				PRODUCT_MODULE_NAME = LunaBridgeCameraExtension;
+				PRODUCT_NAME = "$(PRODUCT_BUNDLE_IDENTIFIER)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		E20000010000000000000001 /* Build configuration list for PBXNativeTarget "LunaBridgeVirtualCamera" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C20000030000000000000003 /* Debug */,
+				C20000040000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E20000020000000000000002 /* Build configuration list for PBXNativeTarget "LunaBridgeCameraExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C20000050000000000000005 /* Debug */,
+				C20000060000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E20000030000000000000003 /* Build configuration list for PBXProject "LunaBridgeVCam" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C20000010000000000000001 /* Debug */,
+				C20000020000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+	};
+	rootObject = F10000010000000000000001 /* Project object */;
+}
