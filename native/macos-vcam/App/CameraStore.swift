@@ -52,7 +52,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     var isBusy = false
     var isPinnedOnTop = false
     var showInspector = false
-    var cropMode = "16:9"
+    var cropMode = "4:3"
     var zoomValue = 1.0
     var isTele = false
     var aeMode = 0
@@ -72,6 +72,9 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         guard pollTask == nil else { return }
         ensureDaemonRunning()
         refreshExtensionState()
+        if CommandLine.arguments.contains("--activate") && !vcamActive {
+            activateVirtualCamera()
+        }
         pollTask = Task {
             while !Task.isCancelled {
                 await fetchStatus()
@@ -101,7 +104,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
             }
             let p = Process()
             p.executableURL = binURL
-            var args = ["--auto-connect", "--http-port", "8421", "--decoder=auto", "--shm", "LunaBridgeFrames"]
+            var args = ["--auto-connect", "--crop", "4:3", "--http-port", "8421", "--decoder=auto", "--shm", "LunaBridgeFrames"]
             if let ble = resolveHelperBinary("luna-ble-macos") {
                 args.append(contentsOf: ["--ble-helper", ble.path])
             }

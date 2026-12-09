@@ -145,6 +145,8 @@ uint64_t luna_proc_spawn(uint64_t seq, const uint8_t *cmd, uint64_t cmd_len,
   close(p_in[0]);
   close(p_out[1]);
 
+  int in_flags = fcntl(p_in[1], F_GETFL, 0);
+  if (in_flags >= 0) fcntl(p_in[1], F_SETFL, in_flags | O_NONBLOCK);
   int flags = fcntl(p_out[0], F_GETFL, 0);
   if (flags >= 0) fcntl(p_out[0], F_SETFL, flags | O_NONBLOCK);
 
@@ -182,6 +184,19 @@ uint64_t luna_proc_write(uint64_t seq, uint64_t h, const uint8_t *buf, uint64_t 
     ssize_t n = write(fd, buf + off, (size_t)len - off);
     if (n > 0) { off += (size_t)n; continue; }
     if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      struct pollfd pfd;
+      pfd.fd = fd;
+      pfd.events = POLLOUT;
+      pfd.revents = 0;
+      int pr = poll(&pfd, 1, 200);
+      if (pr > 0) {
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) return off > 0 ? (uint64_t)off : LUNA_ERR;
+        continue;
+      }
+      if (pr < 0 && errno == EINTR) continue;
+      return off > 0 ? (uint64_t)off : LUNA_AGAIN;
+    }
     return off > 0 ? (uint64_t)off : LUNA_ERR;
   }
   return (uint64_t)off;
@@ -412,6 +427,14 @@ uint64_t luna_net_connect_pinned(uint64_t seq, const uint8_t *host, uint64_t hos
 
   int one = 1;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  int rcvbuf = 2 * 1024 * 1024;
+  setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+#ifdef __APPLE__
+#ifdef SO_NET_SERVICE_TYPE
+  int svc = NET_SERVICE_TYPE_VI;
+  setsockopt(fd, SOL_SOCKET, SO_NET_SERVICE_TYPE, &svc, sizeof(svc));
+#endif
+#endif
 
   if (if_index > 0) {
 #ifdef __APPLE__

@@ -19,13 +19,24 @@ data FfmpegDecoder(
   val frameBytes: U64,
   val stubCounter: U64,
   val ffmpegPath: String,
-  val vfChain: String
+  val vfChain: String,
+  val cropMode: String
 )
 
 private fun fmtU32Str(v: U32): String {
   var b = Bytes()
   strFmtU64(b, v.toU64())
   String.fromUtf8(b) ?: "1280"
+}
+
+private fun spawnVtProc(seq: &mut SeqGen, vtPath: &String, cropMode: &String, w: U32, h: U32): U64 {
+  var vtArgs = Buf<String>()
+  vtArgs.push("--framed")
+  vtArgs.push("--crop")
+  vtArgs.push(cropMode.share())
+  vtArgs.push(fmtU32Str(w))
+  vtArgs.push(fmtU32Str(h))
+  luna_proc_spawn(seq.next(), vtPath.utf8, packArgsNul(vtArgs))
 }
 
 fun decoderStartWithCrop(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOptions, cropMode: &String): FfmpegDecoder {
@@ -47,15 +58,9 @@ fun decoderStartWithCrop(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipeli
   if (tryVt && luna_os_kind(seq.next()) == OS_MACOS) {
     val vtPath = findVtDecoderPath(seq)
     if (vtPath.utf8.len > 0u64) {
-      var vtArgs = Buf<String>()
-      vtArgs.push("--framed")
-      vtArgs.push("--crop")
-      vtArgs.push(cropMode.share())
-      vtArgs.push(fmtU32Str(w))
-      vtArgs.push(fmtU32Str(h))
-      val hVt = luna_proc_spawn(seq.next(), vtPath.utf8, packArgsNul(vtArgs))
+      val hVt = spawnVtProc(seq, vtPath, cropMode, w, h)
       if (hVt != 0u64) {
-        return FfmpegDecoder(mode, true, false, hVt, w, h, fb, 0u64, vtPath, vf)
+        return FfmpegDecoder(mode, true, false, hVt, w, h, fb, 0u64, vtPath, vf, cropMode.share())
       }
     }
   }
@@ -68,7 +73,7 @@ fun decoderStartWithCrop(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipeli
   }
 
   if (!useFfmpeg) {
-    return FfmpegDecoder(mode, false, false, 0u64, w, h, fb, 0u64, ffPath, vf)
+    return FfmpegDecoder(mode, false, false, 0u64, w, h, fb, 0u64, ffPath, vf, cropMode.share())
   }
 
   var args = Buf<String>()
@@ -91,9 +96,9 @@ fun decoderStartWithCrop(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipeli
 
   val handle = luna_proc_spawn(seq.next(), ffPath.utf8, packArgsNul(args))
   if (handle == 0u64) {
-    return FfmpegDecoder(mode, false, false, 0u64, w, h, fb, 0u64, ffPath, vf)
+    return FfmpegDecoder(mode, false, false, 0u64, w, h, fb, 0u64, ffPath, vf, cropMode.share())
   }
-  FfmpegDecoder(mode, false, true, handle, w, h, fb, 0u64, ffPath, vf)
+  FfmpegDecoder(mode, false, true, handle, w, h, fb, 0u64, ffPath, vf, cropMode.share())
 }
 
 fun decoderStart(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOptions): FfmpegDecoder =
@@ -133,14 +138,16 @@ fun generateStubNv12Frame(w: U32, h: U32, tick: U64): Bytes {
 private fun procWriteAll(seq: &mut SeqGen, handle: U64, src: &Bytes): Bool {
   var sent = 0u64
   var retries = 0u32
-  while (sent < src.len && retries < 40u32) decreases (src.len - sent + 40u64 - retries.toU64()) {
-    val wn = luna_proc_write(seq.next(), handle, src.sub(sent, src.len - sent))
+  while (sent < src.len && retries < 10u32) decreases ((src.len - sent) * 11u64 + (10u64 - retries.toU64())) {
+    val remain = src.len - sent
+    val wn = luna_proc_write(seq.next(), handle, src.sub(sent, remain))
     if (wn == SHIM_ERR || wn == 0u64) { return false }
     if (wn == SHIM_AGAIN) {
       retries = retries + 1u32
-      var ign = luna_sleep_ms(seq.next(), 2u64)
     } else {
-      sent = sent + wn
+      val chunk = if (wn > remain) { remain } else { wn }
+      sent = sent + chunk
+      retries = 0u32
     }
   }
   sent == src.len
@@ -150,18 +157,31 @@ private fun procReadExact(seq: &mut SeqGen, handle: U64, need: U64, maxRetries: 
   var buf = Bytes.zeros(need)
   var got = 0u64
   var retries = 0u32
-  while (got < need && retries < maxRetries) decreases (need - got + maxRetries.toU64() - retries.toU64()) {
-    val n = luna_proc_read(seq.next(), handle, buf.sub(got, need - got), 10u64)
+  while (got < need && retries < maxRetries) decreases ((need - got) * (maxRetries.toU64() + 1u64) + (maxRetries.toU64() - retries.toU64())) {
+    val remain = need - got
+    val n = luna_proc_read(seq.next(), handle, buf.sub(got, remain), 10u64)
     if (n == SHIM_AGAIN) {
       retries = retries + 1u32
     } else if (n == 0u64 || n == SHIM_ERR) {
       return null
     } else {
-      got = got + n
+      val chunk = if (n > remain) { remain } else { n }
+      got = got + chunk
+      retries = 0u32
     }
   }
   if (got < need) { return null }
   buf
+}
+
+fun FfmpegDecoder.respawnVt(&mut this, seq: &mut SeqGen) {
+  if (this.procHandle != 0u64) {
+    val _ = luna_proc_wait(seq.next(), this.procHandle, 1u64)
+  }
+  val vtPath = this.ffmpegPath.share()
+  val crop = this.cropMode.share()
+  val hVt = spawnVtProc(seq, vtPath, crop, this.width, this.height)
+  this = this.copy(procHandle = hVt, activeVt = hVt != 0u64)
 }
 
 // Feed one HEVC access unit; returns decoded NV12 frame if available.
@@ -173,13 +193,28 @@ fun FfmpegDecoder.decodeAccessUnit(&mut this, seq: &mut SeqGen, au: &Bytes): Byt
     hdr[1u64] = ((l >> 16) & 0xFFu64).truncU8()
     hdr[2u64] = ((l >> 8) & 0xFFu64).truncU8()
     hdr[3u64] = (l & 0xFFu64).truncU8()
-    if (!procWriteAll(seq, this.procHandle, hdr)) { return null }
-    if (!procWriteAll(seq, this.procHandle, au)) { return null }
+    if (!procWriteAll(seq, this.procHandle, hdr) || !procWriteAll(seq, this.procHandle, au)) {
+      this.respawnVt(seq)
+      return null
+    }
 
-    val rh = procReadExact(seq, this.procHandle, 4u64, 60u32) ?: return null
+    val rh = procReadExact(seq, this.procHandle, 4u64, 250u32)
+    if (rh == null) {
+      this.respawnVt(seq)
+      return null
+    }
     val rLen = (rh[0u64].toU64() << 24) | (rh[1u64].toU64() << 16) | (rh[2u64].toU64() << 8) | rh[3u64].toU64()
-    if (rLen == 0u64 || rLen > 8388608u64) { return null }
-    return procReadExact(seq, this.procHandle, rLen, 120u32)
+    if (rLen == 0u64) { return null }
+    if (rLen > 8388608u64) {
+      this.respawnVt(seq)
+      return null
+    }
+    val payload = procReadExact(seq, this.procHandle, rLen, 250u32)
+    if (payload == null) {
+      this.respawnVt(seq)
+      return null
+    }
+    return payload
   }
 
   if (!this.activeFfmpeg) {

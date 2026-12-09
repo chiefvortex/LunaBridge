@@ -8,7 +8,7 @@ import std.math.*
 const RING_MAGIC: U32 = 0x3142524Cu32 // 'LBR1'
 const RING_VERSION: U32 = 2u32
 const RING_HEADER_REGION: U64 = 4096u64
-const RING_DEFAULT_SLOTS: U32 = 4u32
+const RING_DEFAULT_SLOTS: U32 = 16u32
 
 fun nv12FrameBytes(stride: U64, height: U64): U64 = stride *% height *% 3u64 / 2u64
 

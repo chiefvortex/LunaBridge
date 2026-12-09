@@ -114,7 +114,7 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private var poolW = 0, poolH = 0
     private var cachedPB: CVPixelBuffer?
     private var cachedSeq: UInt64 = 0
-    private let width = 1280, height = 720
+    private let width = 1280, height = 960
     private var formatDesc: CMVideoFormatDescription!
 
     init(localizedName: String) {
@@ -194,7 +194,7 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
 
     private func emitFrame() {
         var pb: CVPixelBuffer?
-        if let meta = ringReader.readLatestNV12(into: &nv12Scratch) {
+        if let meta = ringReader.readPacedNV12(into: &nv12Scratch) {
             let seq = UInt64(bitPattern: meta.writeSeq)
             if seq != 0 && seq == cachedSeq, let ex = cachedPB { pb = ex }
             else if let built = makePixelBuffer(width: meta.width, height: meta.height, stride: meta.stride, data: nv12Scratch) {

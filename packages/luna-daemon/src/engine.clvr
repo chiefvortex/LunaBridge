@@ -38,7 +38,7 @@ fun defaultDaemonConfig(): DaemonConfig =
   DaemonConfig(
     "192.168.42.1", 6666u32, 0u64, "127.0.0.1", 8421u32,
     DecoderMode.DecoderAuto, "LunaBridgeFrames", "", ".",
-    false, false, "", "", "en0", "16:9"
+    false, false, "", "", "en0", "4:3"
   )
 
 data EngineMetrics(

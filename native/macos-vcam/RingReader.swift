@@ -62,6 +62,14 @@ public final class RingReader {
     }
 
     public func readLatestNV12(into buffer: inout Data) -> FrameMetadata? {
+        readFrame(into: &buffer, paced: false, targetBuffer: 0, maxLag: 0)
+    }
+
+    public func readPacedNV12(into buffer: inout Data, targetBuffer: Int = 4, maxLag: Int = 9) -> FrameMetadata? {
+        readFrame(into: &buffer, paced: true, targetBuffer: targetBuffer, maxLag: maxLag)
+    }
+
+    private func readFrame(into buffer: inout Data, paced: Bool, targetBuffer: Int, maxLag: Int) -> FrameMetadata? {
         guard ensureMapped(), let ptr = base else { return nil }
         for _ in 0..<3 {
             let seq1 = ptr.load(fromByteOffset: 32, as: Int64.self)
@@ -82,23 +90,43 @@ public final class RingReader {
                 idlePolls += 1; if idlePolls > 45 { idlePolls = 0; closeMapping() }
                 return nil
             }
-            if seq1 == lastSeq {
-                idlePolls += 1; if idlePolls > 90 { idlePolls = 0; closeMapping() }
-                return nil
-            }
             guard Self.headerSize + frameBytes * slots == mappedBytes else {
                 closeMapping(); return nil
             }
 
-            let slot = Int((seq1 - 1) % Int64(slots))
+            let targetSeq: Int64
+            if paced && slots >= 4 {
+                let safeLag = min(maxLag, slots - 2)
+                let safeBuf = min(targetBuffer, max(1, safeLag - 1))
+                if lastSeq == 0 {
+                    lastSeq = max(0, seq1 - Int64(safeBuf) - 1)
+                } else if seq1 - lastSeq > Int64(safeLag) {
+                    lastSeq = seq1 - Int64(safeBuf) - 1
+                }
+                if seq1 <= lastSeq {
+                    idlePolls += 1; if idlePolls > 90 { idlePolls = 0; closeMapping() }
+                    return nil
+                }
+                targetSeq = lastSeq + 1
+            } else {
+                if seq1 == lastSeq {
+                    idlePolls += 1; if idlePolls > 90 { idlePolls = 0; closeMapping() }
+                    return nil
+                }
+                targetSeq = seq1
+            }
+
+            let slot = Int((targetSeq - 1) % Int64(slots))
             let slotPtr = ptr.advanced(by: Self.headerSize + slot * frameBytes)
             if buffer.count != frameBytes { buffer = Data(count: frameBytes) }
             buffer.withUnsafeMutableBytes { if let dst = $0.baseAddress { memcpy(dst, slotPtr, frameBytes) } }
             OSMemoryBarrier()
-            if seq1 == ptr.load(fromByteOffset: 32, as: Int64.self) {
-                lastSeq = seq1
+            let seq2 = ptr.load(fromByteOffset: 32, as: Int64.self)
+            let validWindow = paced ? (seq2 >= targetSeq && (seq2 - targetSeq) < Int64(slots)) : (seq1 == seq2)
+            if validWindow {
+                lastSeq = targetSeq
                 idlePolls = 0
-                return FrameMetadata(width: width, height: height, stride: stride, frameBytes: frameBytes, writeSeq: seq1)
+                return FrameMetadata(width: width, height: height, stride: stride, frameBytes: frameBytes, writeSeq: targetSeq)
             }
         }
         return nil

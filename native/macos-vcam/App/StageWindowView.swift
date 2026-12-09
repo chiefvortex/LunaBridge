@@ -13,6 +13,9 @@ struct StageWindowView: View {
                     store.clickToTrack(nx: nx, ny: ny)
                 }
                 .ignoresSafeArea()
+                trackingOverlay
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             } else {
                 ContentUnavailableView {
                     Label("Insta360 Luna Ultra", systemImage: store.isNearby ? "video.badge.waveform" : "video.slash")
@@ -62,6 +65,43 @@ struct StageWindowView: View {
         .onChange(of: store.isPinnedOnTop) { _, pinned in
             for w in NSApp.windows where w.title == "LunaBridge" {
                 w.level = pinned ? .floating : .normal
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var trackingOverlay: some View {
+        if store.status?.tracking == true {
+            GeometryReader { geo in
+                let vw = max(Double(store.streamWidth), 1.0)
+                let vh = max(Double(store.streamHeight), 1.0)
+                let camAspect = vw / vh
+                let viewAspect = Double(geo.size.width / max(geo.size.height, 1.0))
+                let fittedW = camAspect > viewAspect ? Double(geo.size.width) : Double(geo.size.height) * camAspect
+                let fittedH = camAspect > viewAspect ? Double(geo.size.width) / camAspect : Double(geo.size.height)
+                let ox = (Double(geo.size.width) - fittedW) / 2.0
+                let oy = (Double(geo.size.height) - fittedH) / 2.0
+
+                if let box = store.status?.trackBox, box.w > 0.01, box.h > 0.01 {
+                    let rx = ox + box.x * fittedW
+                    let ry = oy + box.y * fittedH
+                    let rw = box.w * fittedW
+                    let rh = box.h * fittedH
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(LunaTheme.Colors.live, lineWidth: 2)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(LunaTheme.Colors.live.opacity(0.08)))
+                        .frame(width: rw, height: rh)
+                        .overlay(alignment: .topLeading) {
+                            Text("TRACK")
+                                .font(.caption2.monospaced().bold())
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(LunaTheme.Colors.live)
+                                .foregroundStyle(.black)
+                                .offset(y: -18)
+                        }
+                        .position(x: rx + rw / 2.0, y: ry + rh / 2.0)
+                }
             }
         }
     }
@@ -125,6 +165,19 @@ struct StageWindowView: View {
                 store.applyZoom()
             }
             .disabled(!store.isConnected)
+
+            HStack(spacing: 4) {
+                Slider(value: $store.zoomValue, in: 1.0...5.0, step: 0.1) { editing in
+                    if !editing { store.applyZoom() }
+                }
+                .frame(width: 82)
+                .disabled(!store.isConnected)
+                .help("Live Zoom")
+                Text(String(format: "%.1fx", store.zoomValue))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32, alignment: .trailing)
+            }
 
             Button(store.cropMode) {
                 store.setCrop(store.cropMode == "16:9" ? "4:3" : "16:9")

@@ -152,7 +152,7 @@ final class VtHevcDecoder {
                 }
             }
         }
-        VTDecompressionSessionWaitForAsynchronousFrames(vt)
+        if let cur = session { VTDecompressionSessionWaitForAsynchronousFrames(cur) }
         return latestOutput
     }
 }

@@ -42,7 +42,7 @@ partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, rng: &mut Rng
   var bleHelper = ""
   var bleAddr = ""
   var wifiIf = if (luna_os_kind(seq.next()) == OS_MACOS) { "en0" } else { "wlan0" }
-  var cropMode = "16:9"
+  var cropMode = "4:3"
 
   var ai = 0u64
   while (ai < args.len()) decreases (args.len() - ai) {

@@ -42,6 +42,7 @@ struct MetalNV12View: NSViewRepresentable {
         private var texUV: MTLTexture?
         private var texW = 0, texH = 0
         private var lastWrittenSeq: Int64 = -1
+        private var lastPacedStepTime: CFTimeInterval = 0
 
         private static let shaderSource = """
         #include <metal_stdlib>
@@ -97,7 +98,10 @@ struct MetalNV12View: NSViewRepresentable {
         func draw(in view: MTKView) {
             guard let device = view.device, let queue, let pipeline else { return }
 
-            if let meta = reader.readLatestNV12(into: &nv12Scratch), meta.writeSeq != lastWrittenSeq {
+            let now = CACurrentMediaTime()
+            let stepDue = (lastPacedStepTime == 0) || (now - lastPacedStepTime >= (1.0 / 30.0) - 0.002)
+            if stepDue, let meta = reader.readPacedNV12(into: &nv12Scratch), meta.writeSeq != lastWrittenSeq {
+                lastPacedStepTime = now
                 lastWrittenSeq = meta.writeSeq
                 if texW != meta.width || texH != meta.height || texY == nil {
                     texW = meta.width; texH = meta.height

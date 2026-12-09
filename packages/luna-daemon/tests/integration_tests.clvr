@@ -28,14 +28,14 @@ fun main(io: Io) {
   assertTrue(err, statusResp.statusCode == 200u32, b"/api/status failed")
 
   val nv12Resp = eng.handleHttp(seq, rng, HttpRequest("GET", "/frame.nv12", "since=0", Bytes()))
-  assertTrue(err, nv12Resp.statusCode == 200u32 && nv12Resp.body.len == 16u64 +% nv12FrameBytes(1280u64, 720u64), b"/frame.nv12 size mismatch")
+  assertTrue(err, nv12Resp.statusCode == 200u32 && nv12Resp.body.len == 16u64 +% nv12FrameBytes(1280u64, 960u64), b"/frame.nv12 size mismatch")
   assertTrue(err, parseQuerySince("since=42&foo=1") == 42u64, b"parseQuerySince mismatch")
   assertTrue(err, findBytes(encodeHttpResponse(httpNotModified()), b"304 Not Modified", 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"304 header missing")
 
-  val crop43 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"4:3\"}"))
-  assertTrue(err, crop43.statusCode == 200u32 && eng.decoder.height == 960u32, b"/api/crop 4:3 failed")
   val crop169 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"16:9\"}"))
   assertTrue(err, crop169.statusCode == 200u32 && eng.decoder.height == 720u32, b"/api/crop 16:9 failed")
+  val crop43 = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", b"{\"mode\":\"4:3\"}"))
+  assertTrue(err, crop43.statusCode == 200u32 && eng.decoder.height == 960u32, b"/api/crop 4:3 failed")
 
   val replayResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
   assertTrue(err, replayResp.statusCode == 200u32, b"/api/replay/save failed")
