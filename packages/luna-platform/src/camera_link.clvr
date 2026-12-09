@@ -107,14 +107,17 @@ fun CameraLinkState.connectAndStart(
     this = this.copy(bytesReceived = this.bytesReceived +% gn)
   }
 
-  var ign = this.sendCommand(seq, CMD_AUTH_CHECK, b"\x08\x01")
+  var ignS = luna_sleep_ms(seq.next(), 600u64)
+  var ignB = this.sendCommand(seq, CMD_AUTH_CHECK, Bytes())
+  ignS = luna_sleep_ms(seq.next(), 400u64)
   val liveBody = lunaLiveStartBody()
   val okLive = this.sendCommand(seq, CMD_START_LIVE, liveBody)
-  ign = this.sendCommand(seq, CMD_REQUEST_WAKEUP, gimbalRequestWakeupBody())
-  ign = this.sendCommand(seq, CMD_WAKE_GIMBAL, gimbalWakeBody())
-  ign = this.sendCommand(seq, CMD_GIMBAL_CONTROL, gimbalBackCenterBody())
-  ign = this.sendCommand(seq, CMD_GET_STORAGE, buildGetStorageBody(CARD_LOC_CAMERA_SD))
-  ign = this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, getZoomBody(FUNCTION_MODE_VIDEO))
+  ignS = luna_sleep_ms(seq.next(), 700u64)
+  ignB = this.sendCommand(seq, CMD_REQUEST_WAKEUP, gimbalRequestWakeupBody())
+  ignB = this.sendCommand(seq, CMD_WAKE_GIMBAL, gimbalWakeBody())
+  ignB = this.sendCommand(seq, CMD_GIMBAL_CONTROL, gimbalBackCenterBody())
+  ignB = this.sendCommand(seq, CMD_GET_STORAGE, buildGetStorageBody(CARD_LOC_CAMERA_SD))
+  ignB = this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, getZoomBody(FUNCTION_MODE_VIDEO))
   this = this.copy(liveStarted = okLive)
   okLive
 }
@@ -165,16 +168,15 @@ fun CameraLinkState.poll(
 
   var rbuf = Bytes.zeros(65536u64)
   var reads = 0u32
-  var more = true
-  while (more && reads < 16u32) decreases (16u32 - reads) {
+  while (reads < 16u32) decreases (16u32 - reads) {
     val waitMs = if (reads == 0u32) { timeoutMs } else { 0u64 }
     val n = luna_net_recv_pinned(seq.next(), this.sockHandle, rbuf, waitMs)
     if (n == SHIM_AGAIN) {
-      more = false
+      break
     } else if (n == 0u64 || n == SHIM_ERR) {
       val _ = luna_net_close_pinned(seq.next(), this.sockHandle)
       this = this.copy(connected = false, sockHandle = 0u64, liveStarted = false)
-      more = false
+      break
     } else {
       reads = reads + 1u32
       var sub = Bytes()

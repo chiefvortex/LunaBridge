@@ -509,7 +509,8 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
     var sum = Bytes()
     sum.append(b"bat=")
     val pct = this.link.battery.percent
-    strFmtU64(sum, pct.checkedU64() ?: 0u64)
+    val pctU = if (pct >= 0i32) { pct.checkedU64() } else { 0u64 }
+    strFmtU64(sum, pctU)
     sum.append(b"% connected=")
     sum.append(if (this.link.connected) { b"true" } else { b"false" })
     val sumStr = String.fromUtf8(sum) ?: ""

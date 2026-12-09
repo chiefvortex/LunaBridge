@@ -45,6 +45,9 @@ fun main(io: Io) {
   val replayResp = eng.handleHttp(seq, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
   assertTrue(err, replayResp.statusCode == 200u32, b"/api/replay/save failed")
 
+  val diagResp = eng.handleHttp(seq, HttpRequest("GET", "/api/diagnostics", "", Bytes()))
+  assertTrue(err, diagResp.statusCode == 200u32 && diagResp.body.len > 10u64, b"/api/diagnostics failed")
+
   eng.shutdown(seq)
   assertTrue(err, eng.metrics.shutdownRequested, b"shutdown flag not set")
   out.println(b"integration_tests: ok")

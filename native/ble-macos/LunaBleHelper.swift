@@ -50,6 +50,9 @@ final class LunaBleBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDeleg
     private var pendingCommand: (() -> Void)?
     private var scanTimer: Timer?
 
+    private var connectedEmitted = false
+    private var scanningActive = false
+
     override init() {
         super.init()
         self.central = CBCentralManager(delegate: self, queue: .main)
@@ -94,12 +97,14 @@ final class LunaBleBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDeleg
     private func startScan(seconds: Double) {
         discovered.removeAll()
         scanTimer?.invalidate()
+        scanningActive = true
         central.scanForPeripherals(
             withServices: [serviceUUID],
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
         scanTimer = Timer.scheduledTimer(withTimeInterval: max(0.5, seconds), repeats: false) { [weak self] _ in
             self?.central.stopScan()
+            self?.scanningActive = false
             emit("SCAN_DONE")
         }
     }
@@ -109,6 +114,7 @@ final class LunaBleBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDeleg
             emit("ERROR invalid_uuid")
             return
         }
+        connectedEmitted = false
         if let known = discovered[uuid] ?? central.retrievePeripherals(withIdentifiers: [uuid]).first {
             activePeripheral = known
             known.delegate = self
@@ -184,7 +190,19 @@ final class LunaBleBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDeleg
                 peripheral.setNotifyValue(true, for: c)
             }
         }
-        if writeChar != nil {
+        if writeChar != nil && notifyChar == nil && !connectedEmitted {
+            connectedEmitted = true
+            emit("CONNECTED \(peripheral.identifier.uuidString)")
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error = error {
+            emit("ERROR notify_\(error.localizedDescription)")
+            return
+        }
+        if characteristic.uuid == notifyUUID && characteristic.isNotifying && writeChar != nil && !connectedEmitted {
+            connectedEmitted = true
             emit("CONNECTED \(peripheral.identifier.uuidString)")
         }
     }

@@ -276,3 +276,81 @@ fun BleCandidateList.strongest(&this): BleCandidate? {
   this.items[bestIdx].share()
 }
 
+data BleDeviceInfo(val model: String, val serial: String)
+
+fun bleParseDeviceInfo(payload: &Bytes): BleDeviceInfo {
+  val opts = protoGetBytesField(payload, 2u32) ?: return BleDeviceInfo("", "")
+  val modelB = protoGetBytesField(opts, 48u32)
+  val serialB = protoGetBytesField(opts, 15u32)
+  val model = if (modelB != null) { String.fromUtf8(modelB) ?: "" } else { "" }
+  val serial = if (serialB != null) { String.fromUtf8(serialB) ?: "" } else { "" }
+  BleDeviceInfo(model, serial)
+}
+
+fun bleParseKeyExchangePubKey(payload: &Bytes): Bytes? {
+  val pk = protoGetBytesField(payload, 2u32) ?: return null
+  if (pk.len != 65u64 || pk[0u64] != 0x04u8) { return null }
+  pk
+}
+
+fun bleParseCheckAuthStatus(payload: &Bytes): I64 {
+  val v = protoGetVarintField(payload, 1u32) ?: return -1i64
+  v.truncI64()
+}
+
+data BleAuthNotif(val result: I64, val operation: I64)
+
+fun bleParseAuthNotification(payload: &Bytes): BleAuthNotif {
+  val res = protoGetVarintField(payload, 1u32)
+  val op = protoGetVarintField(payload, 2u32)
+  val rI = if (res != null) { res.truncI64() } else { -1i64 }
+  val oI = if (op != null) { op.truncI64() } else { -1i64 }
+  BleAuthNotif(rI, oI)
+}
+
+// Pop one complete UCD2 frame (0x0c direct OR 0x2b encrypted) from rxBuf.
+fun blePopNextFrame(rxBuf: &mut Buf<U8>): Bytes? {
+  var start = 0u64
+  var found = false
+  while (start + 4u64 <= rxBuf.len) decreases (rxBuf.len - start) {
+    if (ucd2HasMagicAt(rxBuf, start)) { found = true; break }
+    start = start + 1u64
+  }
+  if (!found) {
+    if (rxBuf.len > 3u64) {
+      var tail = Bytes()
+      tail.append(rxBuf.sub(rxBuf.len - 3u64, 3u64))
+      rxBuf.truncate(0u64)
+      rxBuf.append(tail)
+    }
+    return null
+  }
+  if (start > 0u64) {
+    var rest = Bytes()
+    rest.append(rxBuf.sub(start, rxBuf.len - start))
+    rxBuf.truncate(0u64)
+    rxBuf.append(rest)
+  }
+  if (rxBuf.len < 16u64) { return null }
+  val hdrLen = rxBuf[5u64].toU64()
+  val bodyLen = (rxBuf.getLe32(8u64) ?: 0u32).toU64()
+  if (hdrLen < 12u64 || bodyLen > 1048576u64) {
+    var skip = Bytes()
+    skip.append(rxBuf.sub(4u64, rxBuf.len - 4u64))
+    rxBuf.truncate(0u64)
+    rxBuf.append(skip)
+    return null
+  }
+  val total = hdrLen +% bodyLen +% 4u64
+  if (rxBuf.len < total) { return null }
+  var frame = Bytes()
+  frame.append(rxBuf.sub(0u64, total))
+  var rem = Bytes()
+  if (total < rxBuf.len) {
+    rem.append(rxBuf.sub(total, rxBuf.len - total))
+  }
+  rxBuf.truncate(0u64)
+  rxBuf.append(rem)
+  frame
+}
+

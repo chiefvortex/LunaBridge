@@ -4,6 +4,7 @@ import luna.daemon.*
 
 fun main(io: Io) {
   var out = io.out
+  var rng = io.rng
   val args = io.args
-  runProbe(out, args)
+  runProbe(out, rng, args)
 }

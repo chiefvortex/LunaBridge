@@ -119,14 +119,15 @@ fun runCmdCapture(seq: &mut SeqGen, cmd: &String, args: &Buf<String>, maxWaitMs:
   var out = Bytes()
   var chunk = Bytes.zeros(4096u64)
   val start = luna_wall_ms(seq.next())
-  var done = false
-  while (!done && out.len < 65536u64) decreases (65536u64 - out.len) {
+  var guard = 0u32
+  while (guard < 200u32 && out.len < 65536u64) decreases (200u32 - guard) {
+    guard = guard + 1u32
     val n = luna_proc_read(seq.next(), h, chunk, 50u64)
     if (n == 0u64 || n == SHIM_ERR) {
-      done = true
+      break
     } else if (n == SHIM_AGAIN) {
       val now = luna_wall_ms(seq.next())
-      if (now -% start >= maxWaitMs) { done = true }
+      if (now -% start >= maxWaitMs) { break }
     } else {
       out.append(chunk.sub(0u64, n))
     }

@@ -4,18 +4,22 @@ import std.strings.*
 import luna.proto.*
 import luna.platform.*
 
-// `lunabridge-probe` CLI: inspect OS adapters, BLE candidates, camera link, or LBR1 shared memory.
+// `lunabridge-probe` CLI: inspect OS adapters, BLE candidates, encrypted BLE Wi-Fi wake,
+// camera link, or LBR1 shared memory.
 
-fun runProbe(out: &mut Out, args: &Args) {
+fun runProbe(out: &mut Out, rng: &mut Rng, args: &Args) {
   var seq = seqNew()
 
   if (args.len() == 0u64) {
-    out.println(b"Usage: lunabridge-probe [--wifi] [--ble <helper>] [--shm <name>] [--ip <ip> --port <port>]")
+    out.println(b"Usage: lunabridge-probe [--wifi] [--ble <helper>] [--ble-pair <helper>] [--ble-addr <uuid>] [--creds-out <path>] [--shm <name>] [--ip <ip> --port <port>]")
     return
   }
 
   var doWifi = false
   var bleHelper = ""
+  var doBlePair = false
+  var bleAddr = ""
+  var credsOut = ""
   var shmName = ""
   var ip = ""
   var port = 6666u32
@@ -28,6 +32,16 @@ fun runProbe(out: &mut Out, args: &Args) {
       ai = ai + 1u64
     } else if (a == "--ble" && ai + 1u64 < args.len()) {
       bleHelper = String.fromUtf8(args.bytes(ai + 1u64)) ?: ""
+      ai = ai + 2u64
+    } else if (a == "--ble-pair" && ai + 1u64 < args.len()) {
+      bleHelper = String.fromUtf8(args.bytes(ai + 1u64)) ?: ""
+      doBlePair = true
+      ai = ai + 2u64
+    } else if (a == "--ble-addr" && ai + 1u64 < args.len()) {
+      bleAddr = String.fromUtf8(args.bytes(ai + 1u64)) ?: ""
+      ai = ai + 2u64
+    } else if (a == "--creds-out" && ai + 1u64 < args.len()) {
+      credsOut = String.fromUtf8(args.bytes(ai + 1u64)) ?: ""
       ai = ai + 2u64
     } else if (a == "--shm" && ai + 1u64 < args.len()) {
       shmName = String.fromUtf8(args.bytes(ai + 1u64)) ?: "LunaBridgeFrames"
@@ -60,7 +74,37 @@ fun runProbe(out: &mut Out, args: &Args) {
     }
   }
 
-  if (strToBytes(bleHelper).len > 0u64) {
+  if (doBlePair) {
+    var randPriv = Bytes.zeros(32u64)
+    var randNonce = Bytes.zeros(12u64)
+    var ign1 = rng.fill(randPriv)
+    var ign2 = rng.fill(randNonce)
+    val pr = blePairAndReadWifi(seq, bleHelper, bleAddr, "LunaBridge", randPriv, randNonce)
+    var hdr = Bytes()
+    hdr.append(b"BLE_PAIR ok=")
+    hdr.append(if (pr.ok) { b"true" } else { b"false" })
+    hdr.append(b" needsApproval=")
+    hdr.append(if (pr.needsApproval) { b"true" } else { b"false" })
+    hdr.append(b" model=")
+    appendStr(hdr, pr.model)
+    hdr.append(b" serial=")
+    appendStr(hdr, pr.serial)
+    hdr.append(b" ssid=")
+    appendStr(hdr, pr.ssid)
+    if (strToBytes(pr.error).len > 0u64) {
+      hdr.append(b" error=")
+      appendStr(hdr, pr.error)
+    }
+    out.println(hdr)
+    if (pr.ok && strToBytes(credsOut).len > 0u64) {
+      var cData = Bytes()
+      appendStr(cData, pr.ssid)
+      cData.push(10u8)
+      appendStr(cData, pr.password)
+      cData.push(10u8)
+      var ignW = luna_file_write_abs(seq.next(), strToBytes(credsOut), cData)
+    }
+  } else if (strToBytes(bleHelper).len > 0u64) {
     val cands = bleScanCameras(seq, bleHelper, 5u64)
     var msg = Bytes(); msg.append(b"BLE candidates="); strFmtU64(msg, cands.items.len)
     out.println(msg)

@@ -129,13 +129,12 @@ fun Ucd2StreamParser.feed(&mut this, chunk: &Bytes): Buf<Ucd2Frame> {
   var pos = 0u64
   var dropped = this.droppedBytes
   var invalid = this.invalidFrames
-  var needMore = false
 
-  while (pos < buf.len && !needMore) decreases (buf.len - pos) {
+  while (pos < buf.len) decreases (buf.len - pos) {
     if (!ucd2HasMagicAt(buf, pos)) {
       val rem = buf.len - pos
       if (rem < 4u64 && buf[pos] == 0x55u8) {
-        needMore = true
+        break
       } else {
         pos = pos + 1u64
         dropped = dropped +% 1u64
@@ -147,7 +146,7 @@ fun Ucd2StreamParser.feed(&mut this, chunk: &Bytes): Buf<Ucd2Frame> {
           frames.push(res.frame.share())
           pos = pos + res.consumed
         }
-        Ucd2ReadStatus.NeedMoreData -> { needMore = true }
+        Ucd2ReadStatus.NeedMoreData -> { break }
         Ucd2ReadStatus.InvalidFrame -> {
           pos = pos + 1u64
           invalid = invalid +% 1u64
