@@ -1,0 +1,7 @@
+{ "version": 1, "lean": "4.34.0", "source": "packages/luna-proto/proofs/proto_laws.clvr", "source_sha256": "sha256:8cbff516583a18c58e0c432dcd033247a4a834b94aa705e78e337cb5ea391313",
+  "laws": [
+    { "name": "ucd2_total_length_exact_and_no_overflow", "kind": "law", "key": "sha256:6edbdeccd61f5b31671c1741a0840511cb79c7d5331ba0bd8c80100e3e7534a9", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "proto_tag_roundtrip_bv", "kind": "law", "key": "sha256:46ef828275c35589f7035e43d17c592fa0518b0a2f2576e24287594b0c1cf53d", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "zigzag32_bijection_bv", "kind": "law", "key": "sha256:0a519e17a814bb53091c09ed8c6455b1829bbf503fad2a00cd4d753ced0580de", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "frame_ring_geometry_overflow_free", "kind": "law", "key": "sha256:5b6288fb97db740d44e4e16ca49e26d13ce00d6b3f20666bf7d111bb1bbe3e70", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "stick_clamp_bounded", "kind": "law", "key": "sha256:12ed41b64ac0909c87c4e4bfdb829463211073a12d1492877fe448cc70773cac", "status": "proven (clever kernel)", "message": "bv" } ] }

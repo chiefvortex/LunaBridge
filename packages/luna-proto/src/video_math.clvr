@@ -1,0 +1,375 @@
+package luna.proto
+
+import std.math.*
+
+// Video math: LBR1 4096-byte shared-memory FrameRing geometry, ImageTransform (180 flip / mirror),
+// ParkedFrameDetector (standby luma/chroma spread), VideoPipelineOptions, ReplayBuffer, and PngWriter.
+
+const RING_MAGIC: U32 = 0x3142524Cu32 // 'LBR1'
+const RING_VERSION: U32 = 2u32
+const RING_HEADER_REGION: U64 = 4096u64
+const RING_DEFAULT_SLOTS: U32 = 4u32
+
+fun nv12FrameBytes(stride: U64, height: U64): U64 = stride *% height *% 3u64 / 2u64
+
+fun ringTotalBytes(frameBytes: U64, slots: U64): U64 =
+  RING_HEADER_REGION +% frameBytes *% slots
+
+// ImageTransform: 180° flip + optional horizontal mirror.
+data ImageTransform(val flip180: Bool, val mirror: Bool)
+
+fun ImageTransform.filterDesc(&this): String {
+  if (this.flip180 && this.mirror) { return "vflip" }
+  if (this.flip180) { return "hflip,vflip" }
+  if (this.mirror) { return "hflip" }
+  ""
+}
+
+fun ImageTransform.describe(&this): String {
+  if (this.flip180 && this.mirror) { return "flip180+mirror" }
+  if (this.flip180) { return "flip180" }
+  if (this.mirror) { return "mirror" }
+  "off"
+}
+
+fun ImageTransform.yawSign(&this): I32 = if (this.flip180 || this.mirror) { -1i32 } else { 1i32 }
+fun ImageTransform.pitchSign(&this): I32 = if (this.flip180) { -1i32 } else { 1i32 }
+
+fun ImageTransform.mapOperatorPoint(&this, x: F64, y: F64): CompPoint {
+  val mx = if (this.flip180 != this.mirror) { 1.0 - x } else { x }
+  val my = if (this.flip180) { 1.0 - y } else { y }
+  CompPoint(mx, my)
+}
+
+// VideoPipelineOptions: ffmpeg decoder & quality profile filtergraph builder.
+enum UpscaleBackend { UpscaleOff, UpscaleCpu, UpscaleCuda, UpscaleVulkan }
+enum HwDecodeBackend { HwOff, HwVideoToolbox, HwVaapi, HwCuda }
+enum SharpenMode { SharpenOff, SharpenCas, SharpenUnsharp }
+enum DenoiseMode { DenoiseOff, DenoiseHqdn3d }
+
+data VideoPipelineOptions(
+  val upscale: UpscaleBackend,
+  val upscaleAlgo: String,
+  val hwDecode: HwDecodeBackend,
+  val sharpen: SharpenMode,
+  val sharpenStrength: F64,
+  val denoise: DenoiseMode,
+  val flip180: Bool,
+  val mirror: Bool,
+  val targetWidth: U32,
+  val targetHeight: U32
+)
+
+fun videoPipelineDefault(): VideoPipelineOptions =
+  VideoPipelineOptions(
+    UpscaleBackend.UpscaleOff, "lanczos", HwDecodeBackend.HwOff,
+    SharpenMode.SharpenOff, 0.4, DenoiseMode.DenoiseOff,
+    false, false, 1280u32, 720u32
+  )
+
+fun VideoPipelineOptions.buildVfChain(&this): String {
+  var b = Bytes()
+  b.append(b"scale=")
+  strFmtU64(b, this.targetWidth.toU64())
+  b.append(b":")
+  strFmtU64(b, this.targetHeight.toU64())
+  when (this.upscale) {
+    UpscaleBackend.UpscaleCpu -> {
+      b.append(b":flags=")
+      b.append(if (this.upscaleAlgo.utf8.len > 0u64) { this.upscaleAlgo.utf8 } else { b"lanczos" })
+    }
+    UpscaleBackend.UpscaleOff -> { b.append(b":flags=bilinear") }
+    UpscaleBackend.UpscaleCuda -> { b.append(b":flags=lanczos") }
+    UpscaleBackend.UpscaleVulkan -> { b.append(b":flags=lanczos") }
+  }
+  b.append(b",format=nv12")
+  val tf = ImageTransform(this.flip180, this.mirror)
+  val geom = tf.filterDesc()
+  if (geom.utf8.len > 0u64) {
+    b.append(b",")
+    b.append(geom.utf8)
+  }
+  when (this.sharpen) {
+    SharpenMode.SharpenCas -> {
+      b.append(b",cas=strength=")
+      val fs = this.sharpenStrength.toFixed(2u32)
+      b.append(fs.utf8)
+    }
+    SharpenMode.SharpenUnsharp -> {
+      b.append(b",unsharp=5:5:")
+      val fs = this.sharpenStrength.toFixed(2u32)
+      b.append(fs.utf8)
+    }
+    SharpenMode.SharpenOff -> {}
+  }
+  when (this.denoise) {
+    DenoiseMode.DenoiseHqdn3d -> { b.append(b",hqdn3d") }
+    DenoiseMode.DenoiseOff -> {}
+  }
+  String.fromUtf8(b) ?: "scale=1280:720,format=nv12"
+}
+
+// ParkedFrameDetector: watches NV12 luma spread & chroma deviation to detect standby gimbal (~50 flat frames).
+data ParkedFrameDetector(
+  val threshold: U32,
+  val tolerance: U32,
+  val chromaTolerance: U32,
+  val lumaSpreadCeiling: U32,
+  val sampleStride: U32,
+  val flatRun: U32,
+  val triggerCount: U32,
+  val lastLumaSpread: U32,
+  val lastChromaSpread: U32
+)
+
+fun parkedDetectorDefault(): ParkedFrameDetector =
+  ParkedFrameDetector(50u32, 12u32, 14u32, 150u32, 7u32, 0u32, 0u32, 0u32, 0u32)
+
+fun ParkedFrameDetector.feed(&mut this, nv12: &Bytes, width: U32, height: U32, stride0: U32): Bool {
+  val stride = if (stride0 == 0u32) { width } else { stride0 }
+  val w = width.toU64()
+  val h = height.toU64()
+  val st = stride.toU64()
+  val step = if (this.sampleStride == 0u32) { 7u64 } else { this.sampleStride.toU64() }
+  if (st *% h *% 3u64 / 2u64 > nv12.len) { return false }
+
+  var minY = 255u32
+  var maxY = 0u32
+  var y = 0u64
+  while (y < h) decreases (h - y) {
+    val rowBase = y *% st
+    var x = 0u64
+    while (x < w) decreases (w - x) {
+      val v = nv12[rowBase +% x].toU32()
+      if (v < minY) { minY = v }
+      if (v > maxY) { maxY = v }
+      x = x + step
+    }
+    y = y + 1u64
+  }
+
+  val uvBase = st *% h
+  var cmax = 0u32
+  var cy = 0u64
+  val halfH = h / 2u64
+  while (cy < halfH) decreases (halfH - cy) {
+    val rowBase = uvBase +% cy *% st
+    var x = 0u64
+    while (x < w) decreases (w - x) {
+      val c = nv12[rowBase +% x].toU32()
+      val d = if (c >= 128u32) { c - 128u32 } else { 128u32 - c }
+      if (d > cmax) { cmax = d }
+      x = x + step
+    }
+    cy = cy + 1u64
+  }
+
+  val lumaSpread = if (maxY >= minY) { maxY - minY } else { 0u32 }
+  val flat = lumaSpread <= this.tolerance || (cmax <= this.chromaTolerance && lumaSpread <= this.lumaSpreadCeiling)
+  var nextRun = if (flat) { this.flatRun +% 1u32 } else { 0u32 }
+  var triggers = this.triggerCount
+  var triggered = false
+  if (nextRun >= this.threshold) {
+    nextRun = 0u32
+    triggers = triggers +% 1u32
+    triggered = true
+  }
+  this = this.copy(
+    flatRun = nextRun,
+    triggerCount = triggers,
+    lastLumaSpread = lumaSpread,
+    lastChromaSpread = cmax
+  )
+  triggered
+}
+
+// Rolling ReplayBuffer holding HEVC access units within time/byte budgets, cutting on keyframe RAPs.
+data ReplayEntry(val au: Bytes, val timestampMs: U64, val isKey: Bool)
+
+data ReplayBuffer(
+  val windowMs: U64,
+  val maxBytes: U64,
+  val entries: Buf<ReplayEntry>,
+  val totalBytes: U64,
+  val addedCount: U64
+)
+
+fun replayBufferNew(windowSeconds: U64, maxMegabytes: U64): ReplayBuffer =
+  ReplayBuffer(windowSeconds *% 1000u64, maxMegabytes *% 1024u64 *% 1024u64, Buf<ReplayEntry>(), 0u64, 0u64)
+
+fun ReplayBuffer.add(&mut this, accessUnit: &Bytes, timestampMs: U64) {
+  if (accessUnit.len == 0u64 || this.windowMs == 0u64) { return }
+  var copy = Bytes()
+  copy.append(accessUnit)
+  val key = isRandomAccessPoint(copy)
+  var list = this.entries.share()
+  list.push(ReplayEntry(copy, timestampMs, key))
+  var total = this.totalBytes +% accessUnit.len
+  while (list.len > 1u64) decreases (list.len) {
+    val oldestTs = list[0u64].timestampMs
+    val newestTs = list[list.len - 1u64].timestampMs
+    val tooLong = newestTs >= oldestTs && (newestTs - oldestTs) > this.windowMs
+    val tooBig = total > this.maxBytes
+    if (!tooLong && !tooBig) { break }
+    total = total -% list[0u64].au.len
+    var nextList = Buf<ReplayEntry>()
+    for (i in 1u64 until list.len) { nextList.push(list[i].share()) }
+    list = nextList
+  }
+  this = this.copy(entries = list, totalBytes = total, addedCount = this.addedCount +% 1u64)
+}
+
+data ReplayClip(
+  val elementaryStream: Bytes,
+  val startMs: U64,
+  val endMs: U64,
+  val unitCount: U64,
+  val startsAtKeyFrame: Bool
+)
+
+fun ReplayBuffer.takeClip(&this, seconds: U64): ReplayClip {
+  if (this.entries.len == 0u64) { return ReplayClip(Bytes(), 0u64, 0u64, 0u64, false) }
+  val wantedMs = if (seconds == 0u64) { this.windowMs } else { seconds *% 1000u64 }
+  val newest = this.entries[this.entries.len - 1u64].timestampMs
+  val fromMs = if (wantedMs >= newest || wantedMs >= this.windowMs) { 0u64 } else { newest - wantedMs }
+
+  var startIdx = 0u64
+  var foundKey = false
+  var foundWindowKey = false
+  for (i in 0u64 until this.entries.len) {
+    if (this.entries[i].isKey) {
+      if (!foundKey) { startIdx = i; foundKey = true }
+      if (!foundWindowKey && this.entries[i].timestampMs >= fromMs) {
+        startIdx = i
+        foundWindowKey = true
+      }
+    }
+  }
+  if (!foundKey) { startIdx = 0u64 }
+  var stream = Bytes()
+  for (i in startIdx until this.entries.len) {
+    stream.append(this.entries[i].au)
+  }
+  ReplayClip(stream, this.entries[startIdx].timestampMs, newest, this.entries.len - startIdx, foundKey)
+}
+
+// NV12 -> RGB24 conversion (BT.601 limited range) and minimal uncompressed PNG encoder.
+private fun clampU8(v: I32): U8 {
+  if (v <= 0i32) { return 0u8 }
+  if (v >= 255i32) { return 255u8 }
+  v.truncU8()
+}
+
+fun nv12ToRgb24(nv12: &Bytes, width: U32, height: U32, stride0: U32): Bytes {
+  val w = width.toU64()
+  val h = height.toU64()
+  val st = if (stride0 == 0u32) { w } else { stride0.toU64() }
+  val uvOff = st *% h
+  var rgb = Bytes.zeros(w *% h *% 3u64)
+  if (uvOff +% st *% (h / 2u64) > nv12.len) { return rgb }
+  for (y in 0u64 until h) {
+    val yRow = y *% st
+    val uvRow = uvOff +% (y / 2u64) *% st
+    val outRow = y *% w *% 3u64
+    for (x in 0u64 until w) {
+      val yv = nv12[yRow +% x].toI32()
+      val uvIdx = uvRow +% (x & 0xFFFFFFFFFFFFFFFEu64)
+      val u = nv12[uvIdx].toI32() - 128i32
+      val v = nv12[uvIdx +% 1u64].toI32() - 128i32
+      var c = yv - 16i32
+      if (c < 0i32) { c = 0i32 }
+      val r = (298i32 *% c +% 409i32 *% v +% 128i32) >> 8
+      val g = (298i32 *% c -% 100i32 *% u -% 208i32 *% v +% 128i32) >> 8
+      val b = (298i32 *% c +% 516i32 *% u +% 128i32) >> 8
+      val o = outRow +% x *% 3u64
+      rgb[o] = clampU8(r)
+      rgb[o +% 1u64] = clampU8(g)
+      rgb[o +% 2u64] = clampU8(b)
+    }
+  }
+  rgb
+}
+
+private fun buildPngCrcTable(): Array<U32, 256> {
+  var t: Array<U32, 256> = [0u32; 256]
+  for (n in 0u32 until 256u32) {
+    var c = n
+    for (k in 0u32 until 8u32) {
+      c = if ((c & 1u32) != 0u32) { 0xEDB88320u32 ^ (c >> 1) } else { c >> 1 }
+    }
+    t[n.toU64()] = c
+  }
+  t
+}
+
+const PNG_CRC_TABLE: Array<U32, 256> = buildPngCrcTable()
+
+private fun pngPushBe32(out: &mut Buf<U8>, v: U32) {
+  out.push((v >> 24).truncU8())
+  out.push(((v >> 16) & 0xFFu32).truncU8())
+  out.push(((v >> 8) & 0xFFu32).truncU8())
+  out.push((v & 0xFFu32).truncU8())
+}
+
+private fun pngWriteChunk(out: &mut Buf<U8>, typ: &Bytes, chunkBody: &Bytes) {
+  pngPushBe32(out, chunkBody.len.truncU32())
+  out.append(typ)
+  out.append(chunkBody)
+  var c = 0xFFFFFFFFu32
+  for (i in 0u64 until typ.len) { c = PNG_CRC_TABLE[((c ^ typ[i].toU32()) & 0xFFu32).toU64()] ^ (c >> 8) }
+  for (i in 0u64 until chunkBody.len) { c = PNG_CRC_TABLE[((c ^ chunkBody[i].toU32()) & 0xFFu32).toU64()] ^ (c >> 8) }
+  pngPushBe32(out, c ^ 0xFFFFFFFFu32)
+}
+
+fun pngEncodeRgb24(width: U32, height: U32, rgb: &Bytes): Bytes {
+  val w = width.toU64()
+  val h = height.toU64()
+  val rowBytes = w *% 3u64
+  if (rgb.len < rowBytes *% h) { return Bytes() }
+
+  var raw = Bytes()
+  for (y in 0u64 until h) {
+    raw.push(0u8)
+    raw.append(rgb.sub(y *% rowBytes, rowBytes))
+  }
+
+  var zlib = Bytes()
+  zlib.push(0x78u8)
+  zlib.push(0x01u8)
+  var pos = 0u64
+  if (raw.len == 0u64) {
+    zlib.push(1u8); zlib.push(0u8); zlib.push(0u8); zlib.push(0xFFu8); zlib.push(0xFFu8)
+  } else {
+    while (pos < raw.len) decreases (raw.len - pos) {
+      val rem = raw.len - pos
+      val n = if (rem > 65535u64) { 65535u64 } else { rem }
+      val last = pos +% n >= raw.len
+      zlib.push(if (last) { 1u8 } else { 0u8 })
+      zlib.push((n & 0xFFu64).truncU8())
+      zlib.push(((n >> 8) & 0xFFu64).truncU8())
+      val inv = n ^ 0xFFFFu64
+      zlib.push((inv & 0xFFu64).truncU8())
+      zlib.push(((inv >> 8) & 0xFFu64).truncU8())
+      zlib.append(raw.sub(pos, n))
+      pos = pos + n
+    }
+  }
+  var a = 1u32
+  var b = 0u32
+  for (i in 0u64 until raw.len) {
+    a = (a +% raw[i].toU32()) % 65521u32
+    b = (b +% a) % 65521u32
+  }
+  pngPushBe32(zlib, (b << 16) | a)
+
+  var png = Bytes()
+  png.append(b"\x89PNG\r\n\x1a\n")
+  var ihdr = Bytes()
+  pngPushBe32(ihdr, width)
+  pngPushBe32(ihdr, height)
+  ihdr.push(8u8); ihdr.push(2u8); ihdr.push(0u8); ihdr.push(0u8); ihdr.push(0u8)
+  pngWriteChunk(png, b"IHDR", ihdr)
+  pngWriteChunk(png, b"IDAT", zlib)
+  pngWriteChunk(png, b"IEND", Bytes())
+  png
+}

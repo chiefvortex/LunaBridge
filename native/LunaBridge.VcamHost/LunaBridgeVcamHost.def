@@ -1,5 +1,0 @@
-EXPORTS
-    LunaBridgeVcamStart
-    LunaBridgeVcamStop
-    LunaBridgeVcamIsRunning
-    LunaBridgeVcamLastError

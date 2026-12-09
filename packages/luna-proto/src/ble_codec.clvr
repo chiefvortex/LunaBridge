@@ -1,0 +1,278 @@
+package luna.proto
+
+import luna.crypto.*
+
+// BLE GATT service BE80 framing, direct & encrypted (0x2b) message codecs,
+// ATT write chunking (206 bytes max), and RSSI-ranked candidate selection.
+
+fun lunaBleServiceUuid(): String = "0000be80-0000-1000-8000-00805f9b34fb"
+fun lunaBleWriteUuid(): String = "0000be81-0000-1000-8000-00805f9b34fb"
+fun lunaBleNotifyUuid(): String = "0000be82-0000-1000-8000-00805f9b34fb"
+const LUNA_BLE_WRITE_MAX_LEN: U64 = 206u64
+
+const BLE_CMD_GET_OPTIONS: U16 = 8u16
+const BLE_CMD_CHECK_AUTH: U16 = 39u16
+const BLE_CMD_REQUEST_AUTH: U16 = 86u16
+const BLE_CMD_ENCRYPT_CAP_QUERY: U16 = 240u16
+const BLE_CMD_ENCRYPT_KEY_EXCHANGE: U16 = 241u16
+const BLE_NOTIF_AUTH_RESULT: U16 = 8209u16
+const BLE_NOTIF_AUTH_CHECK_RESULT: U16 = 8228u16
+
+const BLE_OPT_WIFI_INFO: U32 = 36u32
+const BLE_OPT_WIFI_CHANNEL_LIST: U32 = 37u32
+const BLE_OPT_WIFI_STATUS: U32 = 43u32
+
+const BLE_AUTH_ANDROID_INITIATOR: U64 = 2u64
+const BLE_AUTH_WIFI_PASSWORD: U64 = 1u64
+const BLE_AUTH_SUCCESS: U64 = 0u64
+const BLE_AUTH_REJECTED: U64 = 1u64
+const BLE_AUTH_TIMEOUT: U64 = 2u64
+const BLE_AUTH_BUSY: U64 = 3u64
+
+const BLE_ENCRYPTED_HDR_LEN: U8 = 0x2Bu8 // 12 + 2 + 29
+const BLE_SCHEME_3: U8 = 3u8
+
+data BleMessage(
+  val ok: Bool,
+  val wireCode: U16,
+  val messageId: U32,
+  val content: Bytes,
+  val encrypted: Bool
+)
+
+data BleEncryptedFrame(
+  val ok: Bool,
+  val sequence: U8,
+  val scheme: U8,
+  val nonce: Array<U8, 12>,
+  val tag: Array<U8, 16>,
+  val ciphertext: Bytes,
+  val aad: Bytes
+)
+
+data BleWifiCredentials(val ok: Bool, val ssid: String, val password: String)
+
+fun bleBuildGetOptionsRequest(optionIds: &Buf<U32>): Bytes {
+  var out = Bytes()
+  for (i in 0u64 until optionIds.len) {
+    protoWriteVarintField(out, 1u32, optionIds[i].toU64())
+  }
+  out
+}
+
+fun bleBuildCheckAuthRequest(callerName: &String): Bytes {
+  var out = Bytes()
+  protoWriteBytesField(out, 1u32, callerName.utf8)
+  protoWriteVarintField(out, 2u32, BLE_AUTH_ANDROID_INITIATOR)
+  out
+}
+
+fun bleBuildRequestAuthRequest(): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, BLE_AUTH_WIFI_PASSWORD)
+  out
+}
+
+fun bleBuildKeyExchangeRequest(pubKey65: &Array<U8, 65>): Bytes {
+  var pk = Bytes()
+  for (i in 0u64 until 65u64) { pk.push(pubKey65[i]) }
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, 3u64)
+  protoWriteBytesField(out, 2u32, pk)
+  out
+}
+
+fun bleBuildDirectMessageFrame(code: U16, content: &Bytes, messageId: U32, seq: U8): Bytes {
+  val body = lunaBuildMessageBody(code, messageId, content, true)
+  ucd2Encode(UCD2_TYPE_MESSAGE, seq, body)
+}
+
+fun bleEncryptedAad(seq: U8, plaintextLen: U64): Bytes {
+  var aad = Bytes()
+  aad.push(0x55u8)
+  aad.push(0x43u8)
+  aad.push(0x44u8)
+  aad.push(0x32u8)
+  aad.push(UCD2_VERSION)
+  aad.push(BLE_ENCRYPTED_HDR_LEN)
+  aad.push(UCD2_TYPE_MESSAGE)
+  aad.push(seq)
+  aad.pushLe32(plaintextLen.truncU32())
+  aad
+}
+
+fun bleBuildEncryptedMessageFrame(ct: &Bytes, nonce: &Array<U8, 12>, tag: &Array<U8, 16>, seq: U8): Bytes {
+  var out = Bytes()
+  out.push(0x55u8)
+  out.push(0x43u8)
+  out.push(0x44u8)
+  out.push(0x32u8)
+  out.push(UCD2_VERSION)
+  out.push(BLE_ENCRYPTED_HDR_LEN)
+  out.push(UCD2_TYPE_MESSAGE)
+  out.push(seq)
+  out.pushLe32(ct.len.truncU32())
+  out.push(0x40u8)
+  out.push(29u8)
+  out.push(BLE_SCHEME_3)
+  for (i in 0u64 until 12u64) { out.push(nonce[i]) }
+  for (i in 0u64 until 16u64) { out.push(tag[i]) }
+  out.append(ct)
+  val crc = ucd2Checksum(out)
+  out.pushLe32(crc)
+  out
+}
+
+fun bleParseMessageContent(content: &Bytes, encrypted: Bool): BleMessage {
+  if (content.len < UCD2_INNER_HEADER_LEN) {
+    return BleMessage(false, 0u16, 0u32, Bytes(), encrypted)
+  }
+  val code = content.getLe16(0u64) ?: 0u16
+  val rawId = content.getLe32(3u64) ?: 0u32
+  var inner = Bytes()
+  inner.append(content.sub(UCD2_INNER_HEADER_LEN, content.len - UCD2_INNER_HEADER_LEN))
+  BleMessage(true, code, rawId & MSG_ID_MASK, inner, encrypted)
+}
+
+fun bleTryParseDirectFrame(frame: &Bytes): BleMessage {
+  val r = ucd2TryRead(frame, 0u64)
+  when (r.status) {
+    Ucd2ReadStatus.ReadOk -> {
+      val fr = r.frame.share()
+      if (fr.frameType != UCD2_TYPE_MESSAGE) { return BleMessage(false, 0u16, 0u32, Bytes(), false) }
+      return bleParseMessageContent(fr.body, false)
+    }
+    Ucd2ReadStatus.NeedMoreData -> { return BleMessage(false, 0u16, 0u32, Bytes(), false) }
+    Ucd2ReadStatus.InvalidFrame -> { return BleMessage(false, 0u16, 0u32, Bytes(), false) }
+  }
+}
+
+fun bleTryParseEncryptedFrame(frame: &Bytes): BleEncryptedFrame {
+  var zNonce: Array<U8, 12> = [0u8; 12]
+  var zTag: Array<U8, 16> = [0u8; 16]
+  if (frame.len < 16u64 || !ucd2HasMagicAt(frame, 0u64)) {
+    return BleEncryptedFrame(false, 0u8, 0u8, zNonce, zTag, Bytes(), Bytes())
+  }
+  val hdrLen = frame[5u64].toU64()
+  if (hdrLen < 43u64 || frame.len < hdrLen +% 4u64) {
+    return BleEncryptedFrame(false, 0u8, 0u8, zNonce, zTag, Bytes(), Bytes())
+  }
+  val ctLen = (frame.getLe32(8u64) ?: 0u32).toU64()
+  if (hdrLen +% ctLen +% 4u64 != frame.len) {
+    return BleEncryptedFrame(false, 0u8, 0u8, zNonce, zTag, Bytes(), Bytes())
+  }
+  val expected = frame.getLe32(frame.len - 4u64) ?: 0u32
+  val actual = ucd2ChecksumRange(frame, 0u64, frame.len - 4u64)
+  if (expected != actual) {
+    return BleEncryptedFrame(false, 0u8, 0u8, zNonce, zTag, Bytes(), Bytes())
+  }
+
+  // Parse TLV option 0x40 inside [12..hdrLen)
+  var pos = 12u64
+  var foundOpt = false
+  while (pos +% 2u64 <= hdrLen) decreases (hdrLen - pos) {
+    val typ = frame[pos]
+    val len = frame[pos +% 1u64].toU64()
+    pos = pos + 2u64
+    if (pos +% len > hdrLen) {
+      return BleEncryptedFrame(false, 0u8, 0u8, zNonce, zTag, Bytes(), Bytes())
+    }
+    if (typ == 0x40u8 && len >= 29u64 && frame[pos] == BLE_SCHEME_3) {
+      for (i in 0u64 until 12u64) { zNonce[i] = frame[pos +% 1u64 +% i] }
+      for (i in 0u64 until 16u64) { zTag[i] = frame[pos +% 13u64 +% i] }
+      foundOpt = true
+    }
+    pos = pos + len
+  }
+  if (!foundOpt) {
+    return BleEncryptedFrame(false, 0u8, 0u8, zNonce, zTag, Bytes(), Bytes())
+  }
+  var ct = Bytes()
+  ct.append(frame.sub(hdrLen, ctLen))
+  var aad = Bytes()
+  aad.append(frame.sub(0u64, 12u64))
+  BleEncryptedFrame(true, frame[7u64], BLE_SCHEME_3, zNonce, zTag, ct, aad)
+}
+
+fun bleChunkWrite(frame: &Bytes): Buf<Bytes> {
+  var chunks = Buf<Bytes>()
+  var off = 0u64
+  while (off < frame.len) decreases (frame.len - off) {
+    val rem = frame.len - off
+    val n = if (rem > LUNA_BLE_WRITE_MAX_LEN) { LUNA_BLE_WRITE_MAX_LEN } else { rem }
+    var c = Bytes()
+    c.append(frame.sub(off, n))
+    chunks.push(c)
+    off = off + n
+  }
+  chunks
+}
+
+fun bleParseWifiInfo(payload: &Bytes): BleWifiCredentials {
+  val opts = protoGetBytesField(payload, 2u32) ?: return BleWifiCredentials(false, "", "")
+  val wifi = protoGetBytesField(opts, BLE_OPT_WIFI_INFO) ?: return BleWifiCredentials(false, "", "")
+  val ssidB = protoGetBytesField(wifi, 1u32) ?: return BleWifiCredentials(false, "", "")
+  val ssid = String.fromUtf8(ssidB) ?: ""
+  if (ssid.utf8.len == 0u64) { return BleWifiCredentials(false, "", "") }
+  val pwB = protoGetBytesField(wifi, 2u32)
+  val pw = if (pwB != null) { String.fromUtf8(pwB) ?: "" } else { "" }
+  BleWifiCredentials(true, ssid, pw)
+}
+
+// BLE advertisement candidate list: ranks by RSSI and skips failed devices by address or name.
+data BleCandidate(val address: String, val name: String, val rssi: I32, val skipped: Bool)
+
+data BleCandidateList(val items: Buf<BleCandidate>, val skippedNames: Buf<String>)
+
+fun bleCandidatesNew(): BleCandidateList = BleCandidateList(Buf<BleCandidate>(), Buf<String>())
+
+fun BleCandidateList.add(&mut this, addr: &String, name: &String, rssi: I32): Bool {
+  var list = this.items.share()
+  var isSkippedName = false
+  for (i in 0u64 until this.skippedNames.len) {
+    if (this.skippedNames[i] == name) { isSkippedName = true }
+  }
+  for (i in 0u64 until list.len) {
+    if (list[i].address == addr) {
+      val cur = list[i].share()
+      val newRssi = if (rssi > cur.rssi) { rssi } else { cur.rssi }
+      val newName = if (cur.name.utf8.len == 0u64 && name.utf8.len > 0u64) { name.share() } else { cur.name.share() }
+      list[i] = BleCandidate(cur.address.share(), newName, newRssi, cur.skipped || isSkippedName)
+      this = BleCandidateList(list, this.skippedNames.share())
+      return false
+    }
+  }
+  list.push(BleCandidate(addr.share(), name.share(), rssi, isSkippedName))
+  this = BleCandidateList(list, this.skippedNames.share())
+  true
+}
+
+fun BleCandidateList.skip(&mut this, addr: &String, name: &String) {
+  var list = this.items.share()
+  for (i in 0u64 until list.len) {
+    if (list[i].address == addr || (name.utf8.len > 0u64 && list[i].name == name)) {
+      val c = list[i].share()
+      list[i] = BleCandidate(c.address.share(), c.name.share(), c.rssi, true)
+    }
+  }
+  var names = this.skippedNames.share()
+  if (name.utf8.len > 0u64) { names.push(name.share()) }
+  this = BleCandidateList(list, names)
+}
+
+fun BleCandidateList.strongest(&this): BleCandidate? {
+  var bestIdx = 0u64
+  var found = false
+  var bestRssi = -32768i32
+  for (i in 0u64 until this.items.len) {
+    val c = this.items[i].share()
+    if (!c.skipped && (!found || c.rssi > bestRssi)) {
+      bestIdx = i
+      bestRssi = c.rssi
+      found = true
+    }
+  }
+  if (!found) { return null }
+  this.items[bestIdx].share()
+}
+

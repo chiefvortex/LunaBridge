@@ -1,0 +1,139 @@
+package luna.proto
+
+// Photography zoom options (cmd 9 SET_PHOTOGRAPHY_OPTIONS / cmd 10 GET_PHOTOGRAPHY_OPTIONS).
+// Camera scale is strictly 1.0 .. 15.0 (fixed64 field 53); tele lens (1.5x) maps display 4.5 .. 22.5 -> 3.0 .. 15.0.
+
+const ZOOM_MIN: F64 = 1.0
+const ZOOM_MAX: F64 = 15.0
+const ZOOM_SCALE_TYPE: U32 = 53u32
+const ZOOM_SCALE_FIELD: U32 = 53u32
+const FUNCTION_MODE_VIDEO: U64 = 7u64
+
+data ZoomWindow(val isTele: Bool, val minZoom: F64, val maxZoom: F64, val magnification: F64)
+
+fun wideZoomWindow(): ZoomWindow = ZoomWindow(false, 1.0, 15.0, 1.0)
+fun teleZoomWindow(): ZoomWindow = ZoomWindow(true, 4.5, 22.5, 1.5)
+
+fun zoomWindowFor(isTele: Bool): ZoomWindow =
+  if (isTele) { teleZoomWindow() } else { wideZoomWindow() }
+
+fun clampCameraZoom(z: F64): F64 {
+  if (z != z) { return ZOOM_MIN }
+  if (z < ZOOM_MIN) { return ZOOM_MIN }
+  if (z > ZOOM_MAX) { return ZOOM_MAX }
+  z
+}
+
+fun clampDisplayZoom(z: F64, isTele: Bool): F64 {
+  val w = zoomWindowFor(isTele)
+  if (z != z) { return w.minZoom }
+  if (z < w.minZoom) { return w.minZoom }
+  if (z > w.maxZoom) { return w.maxZoom }
+  z
+}
+
+fun toCameraZoom(displayZoom: F64, isTele: Bool): F64 {
+  val w = zoomWindowFor(isTele)
+  val clamped = clampDisplayZoom(displayZoom, isTele)
+  clampCameraZoom(clamped / w.magnification)
+}
+
+fun toDisplayZoom(cameraZoom: F64, isTele: Bool): F64 {
+  val w = zoomWindowFor(isTele)
+  clampDisplayZoom(clampCameraZoom(cameraZoom) * w.magnification, isTele)
+}
+
+fun setZoomBody(cameraZoom: F64, functionMode: U64): Bytes {
+  val z = clampCameraZoom(cameraZoom)
+  var inner = Bytes()
+  protoWriteDoubleField(inner, ZOOM_SCALE_FIELD, z)
+
+  var packed = Bytes()
+  protoWriteVarint(packed, ZOOM_SCALE_TYPE.toU64())
+
+  var out = Bytes()
+  protoWriteBytesField(out, 1u32, packed)
+  protoWriteBytesField(out, 2u32, inner)
+  protoWriteVarintField(out, 3u32, functionMode)
+  out
+}
+
+fun getZoomBody(functionMode: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, ZOOM_SCALE_TYPE.toU64())
+  protoWriteVarintField(out, 2u32, functionMode)
+  out
+}
+
+// Parse SetPhotographyOptionsResp {1: repeated/packed option_type}
+fun parseAcceptedOptionTypes(payload: &Bytes): Buf<U32> {
+  var types = Buf<U32>()
+  var pos = 0u64
+  while (pos < payload.len) decreases (payload.len - pos) {
+    val tr = protoReadTag(payload, pos)
+    if (!tr.ok) { return types }
+    pos = tr.next
+    if (tr.wire == WIRE_VARINT) {
+      val vr = protoReadVarint(payload, pos)
+      if (!vr.ok) { return types }
+      if (tr.field == 1u32) { types.push(vr.value.truncU32()) }
+      pos = vr.next
+    } else if (tr.wire == WIRE_BYTES) {
+      val lr = protoReadVarint(payload, pos)
+      if (!lr.ok) { return types }
+      pos = lr.next
+      if (pos > payload.len || payload.len - pos < lr.value) { return types }
+      if (tr.field == 1u32) {
+        val end = pos + lr.value
+        var p = pos
+        while (p < end) decreases (end - p) {
+          val vr = protoReadVarint(payload, p)
+          if (!vr.ok || vr.next <= p) { p = end } else {
+            types.push(vr.value.truncU32())
+            p = vr.next
+          }
+        }
+      }
+      pos = pos + lr.value
+    } else {
+      val nx = protoSkipValue(payload, pos, tr.wire) ?: return types
+      if (nx <= pos) { return types }
+      pos = nx
+    }
+  }
+  types
+}
+
+data ZoomScaleRead(val ok: Bool, val zoom: F64)
+
+// Tolerates both bare PhotographyOptions {53: zoom} and wrapped {2: {53: zoom}}.
+private fun tryParseZoomScaleBare(payload: &Bytes): ZoomScaleRead {
+  if (payload.len == 0u64) { return ZoomScaleRead(false, 0.0) }
+  var pos = 0u64
+  while (pos < payload.len) decreases (payload.len - pos) {
+    val tr = protoReadTag(payload, pos)
+    if (!tr.ok) { return ZoomScaleRead(false, 0.0) }
+    pos = tr.next
+    if (tr.wire == WIRE_FIXED64) {
+      val dr = protoReadDouble(payload, pos)
+      if (!dr.ok) { return ZoomScaleRead(false, 0.0) }
+      if (tr.field == ZOOM_SCALE_FIELD) { return ZoomScaleRead(true, dr.value) }
+      pos = dr.next
+    } else {
+      val nx = protoSkipValue(payload, pos, tr.wire) ?: return ZoomScaleRead(false, 0.0)
+      if (nx <= pos) { return ZoomScaleRead(false, 0.0) }
+      pos = nx
+    }
+  }
+  ZoomScaleRead(false, 0.0)
+}
+
+fun tryParseZoomScale(payload: &Bytes): ZoomScaleRead {
+  if (payload.len == 0u64) { return ZoomScaleRead(false, 0.0) }
+  val sub = protoGetBytesField(payload, 2u32)
+  if (sub != null) {
+    val inner = tryParseZoomScaleBare(sub)
+    if (inner.ok) { return inner }
+  }
+  tryParseZoomScaleBare(payload)
+}

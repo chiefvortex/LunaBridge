@@ -1,0 +1,99 @@
+package luna.proto
+
+// Camera SD-card recording control: cmd 4 START_CAPTURE, cmd 5 STOP_CAPTURE,
+// cmd 15 CAPTURE_STATUS, notifications 8208 & 8230.
+
+const CAPTURE_MODE_NORMAL: U64 = 1u64
+const CAPTURE_STATE_IDLE: U64 = 0u64
+const CAPTURE_STATE_NORMAL: U64 = 1u64
+const RECORD_STATE_IDLE: U64 = 0u64
+const RECORD_STATE_RECORDING: U64 = 4u64
+
+data CaptureStatus(val ok: Bool, val state: U64, val captureTimeSec: U32, val exposureMode: U32, val keyTimeSec: U32)
+data RecordStatusBody(val ok: Bool, val state: U64, val timeSeconds: U32, val captureMode: U32)
+
+fun startCaptureBody(mode: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, mode)
+  out
+}
+
+fun stopCaptureBody(mode: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 2u32, mode)
+  out
+}
+
+private fun parseCaptureInner(buf: &Bytes): CaptureStatus {
+  val f1 = protoGetVarintField(buf, 1u32)
+  val f2 = protoGetVarintField(buf, 2u32)
+  if (f1 == null && f2 == null) {
+    return CaptureStatus(false, 0u64, 0u32, 0u32, 0u32)
+  }
+  val f7 = protoGetVarintField(buf, 7u32) ?: 0u64
+  val f10 = protoGetVarintField(buf, 10u32) ?: 0u64
+  CaptureStatus(true, f1 ?: 0u64, (f2 ?: 0u64).truncU32(), f7.truncU32(), f10.truncU32())
+}
+
+fun tryParseCaptureStatus(payload: &Bytes): CaptureStatus {
+  if (payload.len == 0u64) { return CaptureStatus(false, 0u64, 0u32, 0u32, 0u32) }
+  val direct = parseCaptureInner(payload)
+  if (direct.ok) { return direct }
+  val inner = protoGetBytesField(payload, 1u32)
+  if (inner != null) { return parseCaptureInner(inner) }
+  CaptureStatus(false, 0u64, 0u32, 0u32, 0u32)
+}
+
+fun tryParseRecordStatus(payload: &Bytes): RecordStatusBody {
+  if (payload.len == 0u64) { return RecordStatusBody(false, 0u64, 0u32, 0u32) }
+  val f1 = protoGetVarintField(payload, 1u32)
+  val f2 = protoGetVarintField(payload, 2u32)
+  val f4 = protoGetVarintField(payload, 4u32)
+  if (f1 == null && f2 == null && f4 == null) {
+    return RecordStatusBody(false, 0u64, 0u32, 0u32)
+  }
+  RecordStatusBody(true, f1 ?: 0u64, (f2 ?: 0u64).truncU32(), (f4 ?: 0u64).truncU32())
+}
+
+private fun isPrintableAscii(b: &Bytes): Bool {
+  if (b.len == 0u64) { return false }
+  for (i in 0u64 until b.len) {
+    val c = b[i]
+    if (c < 0x20u8 || c > 0x7Eu8) { return false }
+  }
+  true
+}
+
+private fun looksLikeMediaPath(b: &Bytes): Bool {
+  if (b.len < 6u64 || !isPrintableAscii(b)) { return false }
+  val rooted = b[0u64] == 47u8 || b[0u64] == 92u8
+  if (!rooted) { return false }
+  var lastSlash = 0u64
+  var hasSlash = false
+  for (i in 0u64 until b.len) {
+    if (b[i] == 47u8 || b[i] == 92u8) { lastSlash = i; hasSlash = true }
+  }
+  if (!hasSlash || lastSlash == 0u64) { return false }
+  var hasDotAfter = false
+  for (i in lastSlash +% 2u64 until b.len) {
+    if (b[i] == 46u8) { hasDotAfter = true }
+  }
+  hasDotAfter
+}
+
+// Parse StopCaptureResp {1: {1: uri}} or {1: {2: uri}} -> file path string, or null.
+fun tryParseStoppedFile(payload: &Bytes): String? {
+  val outer = protoGetBytesField(payload, 1u32) ?: return null
+  val inner1 = protoGetBytesField(outer, 1u32)
+  if (inner1 != null && looksLikeMediaPath(inner1)) {
+    return String.fromUtf8(inner1)
+  }
+  val inner2 = protoGetBytesField(outer, 2u32)
+  if (inner2 != null && looksLikeMediaPath(inner2)) {
+    return String.fromUtf8(inner2)
+  }
+  if (looksLikeMediaPath(outer)) {
+    return String.fromUtf8(outer)
+  }
+  null
+}

@@ -1,0 +1,104 @@
+package luna.proto
+
+// cmd 226 GIMBAL_CONTROL encoders & decoders (Insta360 Luna Ultra).
+
+const GIMBAL_ACTION_MOVE: U64 = 1u64
+const GIMBAL_ACTION_BACK_CENTER: U64 = 2u64
+const GIMBAL_ACTION_FLIP: U64 = 3u64
+const GIMBAL_ACTION_CALI: U64 = 4u64
+const GIMBAL_ACTION_SET_ANGLE: U64 = 5u64
+const GIMBAL_ACTION_GET_ANGLE: U64 = 6u64
+
+const STICK_RANGE: I32 = 99i32
+const STICK_DEG_PER_SEC_PER_UNIT: F64 = 0.0688
+
+data GimbalAngle(val ok: Bool, val grf: I32, val roll: F32, val pitch: F32, val yaw: F32)
+
+fun gimbalActionBody(action: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, action)
+  out
+}
+
+fun gimbalGetAngleBody(): Bytes = gimbalActionBody(GIMBAL_ACTION_GET_ANGLE)
+fun gimbalBackCenterBody(): Bytes = gimbalActionBody(GIMBAL_ACTION_BACK_CENTER)
+fun gimbalWakeBody(): Bytes = b"\x08\x05"
+fun gimbalRequestWakeupBody(): Bytes = b"\x08\x01"
+
+// cmd 226 SET_ANGLE: {1: 5, 5: {1: roll(f32), 2: pitch(f32), 3: yaw(f32)}}
+fun gimbalSetAngleBody(roll: F32, pitch: F32, yaw: F32): Bytes {
+  var inner = Bytes()
+  protoWriteFloatField(inner, 1u32, roll)
+  protoWriteFloatField(inner, 2u32, pitch)
+  protoWriteFloatField(inner, 3u32, yaw)
+
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, GIMBAL_ACTION_SET_ANGLE)
+  protoWriteBytesField(out, 5u32, inner)
+  out
+}
+
+fun clampStick(v: I32): I32 {
+  if (v < -STICK_RANGE) { return -STICK_RANGE }
+  if (v > STICK_RANGE) { return STICK_RANGE }
+  v
+}
+
+// cmd 226 MOVE (VirtualRC): {1: 1, 2: {1: upDown(sint32), 2: leftRight(sint32)}}
+fun gimbalStickBody(upDown0: I32, leftRight0: I32): Bytes {
+  val upDown = clampStick(upDown0)
+  val leftRight = clampStick(leftRight0)
+  var inner = Bytes()
+  if (upDown != 0i32) { protoWriteSignedField(inner, 1u32, upDown) }
+  if (leftRight != 0i32) { protoWriteSignedField(inner, 2u32, leftRight) }
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, GIMBAL_ACTION_MOVE)
+  protoWriteBytesField(out, 2u32, inner)
+  out
+}
+
+fun gimbalStickReleaseBody(): Bytes = gimbalStickBody(0i32, 0i32)
+
+fun gimbalStickUnitsFor(degPerSec: F64): I32 {
+  if (degPerSec == 0.0 || degPerSec != degPerSec) { return 0i32 }
+  val mag = if (degPerSec < 0.0) { -degPerSec } else { degPerSec }
+  var units = (mag / STICK_DEG_PER_SEC_PER_UNIT + 0.5).floor().truncI32()
+  if (units < 1i32) { units = 1i32 }
+  if (units > STICK_RANGE) { units = STICK_RANGE }
+  if (degPerSec < 0.0) { 0i32 -% units } else { units }
+}
+
+// Parse GimbalControlResp: {1: grf, 2: roll(f32), 3: pitch(f32), 4: yaw(f32)}
+fun gimbalTryParseAngle(payload: &Bytes): GimbalAngle {
+  if (payload.len == 0u64) { return GimbalAngle(false, 0i32, 0.0f32, 0.0f32, 0.0f32) }
+  var grf = 0i32
+  var roll = 0.0f32
+  var pitch = 0.0f32
+  var yaw = 0.0f32
+  var sawAny = false
+  var pos = 0u64
+
+  while (pos < payload.len) decreases (payload.len - pos) {
+    val tr = protoReadTag(payload, pos)
+    if (!tr.ok) { return GimbalAngle(false, 0i32, 0.0f32, 0.0f32, 0.0f32) }
+    pos = tr.next
+    if (tr.wire == WIRE_VARINT) {
+      val vr = protoReadVarint(payload, pos)
+      if (!vr.ok) { return GimbalAngle(false, 0i32, 0.0f32, 0.0f32, 0.0f32) }
+      if (tr.field == 1u32) { grf = vr.value.truncI32(); sawAny = true }
+      pos = vr.next
+    } else if (tr.wire == WIRE_FIXED32) {
+      val fr = protoReadFloat(payload, pos)
+      if (!fr.ok) { return GimbalAngle(false, 0i32, 0.0f32, 0.0f32, 0.0f32) }
+      if (tr.field == 2u32) { roll = fr.value; sawAny = true }
+      else if (tr.field == 3u32) { pitch = fr.value; sawAny = true }
+      else if (tr.field == 4u32) { yaw = fr.value; sawAny = true }
+      pos = fr.next
+    } else {
+      val nx = protoSkipValue(payload, pos, tr.wire) ?: return GimbalAngle(false, 0i32, 0.0f32, 0.0f32, 0.0f32)
+      if (nx <= pos) { return GimbalAngle(false, 0i32, 0.0f32, 0.0f32, 0.0f32) }
+      pos = nx
+    }
+  }
+  GimbalAngle(sawAny, grf, roll, pitch, yaw)
+}

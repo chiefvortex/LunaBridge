@@ -1,0 +1,335 @@
+package luna.crypto
+
+// Modular inversion by Bernstein-Yang "safegcd" (https://eprint.iacr.org/2019/266), in the
+// constant-time form of libsecp256k1's modinv64, for any odd modulus m below 2^255:
+// `module Safegcd(M)` with M the four little-endian 64-bit limbs of m. lib/crypto/x25519.clvr
+// instantiates it for 2^255 - 19 and lib/crypto/vesta.clvr for Pasta's q.
+//
+// `inv` runs 10 batches of 59 divsteps on the low word of (f, g), each batch giving a 2x2
+// matrix that is then applied to the full-width (f, g) and (d, e). 590 divsteps suffice for
+// 256-bit inputs, so the loop counts are fixed and nothing branches on the input. The
+// module's `updateDe` and `normalize` also serve vesta.clvr's variable-time inverse.
+//
+// Full-width values are "signed62": five I64 limbs, limbs 0..3 in [0, 2^62), limb 4 signed,
+// value = sum l[i] * 2^(62 i). `>>` on a signed value is the arithmetic shift, so `x >> 63`
+// is all ones iff x < 0.
+
+const M62: I64 = 0x3FFFFFFFFFFFFFFF
+
+// a < 2^256 (four 64-bit limbs) as signed62.
+const fun signed62(a: Array<U64, 4>): Array<I64, 5> =
+  [a[0].truncI64() & M62, ((a[0] >> 62) | (a[1] << 2)).truncI64() & M62,
+    ((a[1] >> 60) | (a[2] << 4)).truncI64() & M62, ((a[2] >> 58) | (a[3] << 6)).truncI64() & M62,
+    (a[3] >> 56).truncI64()]
+
+// m0^-1 mod 2^62 for odd m0: Newton's iteration doubles the correct low bits (1, 2, .., 64).
+const fun inv62(m0: U64): I64 {
+  var x = 1u64
+  for (i in 0u32 until 6) { x = x *% (2 -% m0 *% x) }
+  x.truncI64() & M62
+}
+
+// 59 divsteps on the low words f0, g0 (f0 odd), from the state zeta (= -(delta + 1/2)).
+// Returns [zeta', u, v, q, r]: the transition matrix scaled by 2^62, so that
+// (u f + v g) / 2^62 and (q f + r g) / 2^62 are exact (libsecp256k1 modinv64_divsteps_59).
+fun gcdSteps(zeta0: I64, f0: I64, g0: I64): Array<I64, 5> {
+  var zeta = zeta0
+  var f = f0
+  var g = g0
+  var u = 8i64
+  var v = 0i64
+  var q = 0i64
+  var r = 8i64
+  for (i in 0u32 until 59) {
+    // if zeta < 0 and g odd: (f, g) <- (g, (g - f) / 2), else g <- (g + (g odd) f) / 2
+    var m1 = zeta >> 63                                    // all ones iff zeta < 0
+    val m2 = 0 -% (g & 1)                                  // all ones iff g odd
+    val x = (f ^ m1) -% m1
+    val y = (u ^ m1) -% m1
+    val z = (v ^ m1) -% m1
+    g = g +% (x & m2)
+    q = q +% (y & m2)
+    r = r +% (z & m2)
+    m1 = m1 & m2
+    zeta = (zeta ^ m1) -% 1
+    f = f +% (g & m1)
+    u = u +% (q & m1)
+    v = v +% (r & m1)
+    g = g >> 1
+    u = u << 1
+    v = v << 1
+  }
+  [zeta, u, v, q, r]
+}
+
+// (f, g) <- ((u f + v g) / 2^62, (q f + r g) / 2^62).
+fun gcdUpdateFg(f: &mut Array<I64, 5>, g: &mut Array<I64, 5>, t: &Array<I64, 5>) {
+  val u = t[1]
+  val v = t[2]
+  val q = t[3]
+  val r = t[4]
+  var cf = mulWide(u, f[0]) +% mulWide(v, g[0])
+  var cg = mulWide(q, f[0]) +% mulWide(r, g[0])
+  cf = cf >> 62                                           // the low 62 bits are zero
+  cg = cg >> 62
+  for (i in 1u32 until 5) {
+    cf = cf +% mulWide(u, f[i]) +% mulWide(v, g[i])
+    cg = cg +% mulWide(q, f[i]) +% mulWide(r, g[i])
+    f[i - 1] = cf.truncI64() & M62
+    g[i - 1] = cg.truncI64() & M62
+    cf = cf >> 62
+    cg = cg >> 62
+  }
+  f[4] = cf.truncI64()
+  g[4] = cg.truncI64()
+}
+
+// a < 2^256 (four 64-bit limbs) as signed62 (secret-typed constant-time variant).
+fun signed62Secret(a: Array<Secret<U64>, 4>): Array<Secret<I64>, 5> =
+  [a[0].truncI64() & M62, ((a[0] >> 62) | (a[1] << 2)).truncI64() & M62,
+    ((a[1] >> 60) | (a[2] << 4)).truncI64() & M62, ((a[2] >> 58) | (a[3] << 6)).truncI64() & M62,
+    (a[3] >> 56).truncI64()]
+
+// 59 divsteps on secret low words f0, g0 (f0 odd), constant-time checked by `Secret<..>`.
+fun gcdStepsSecret(zeta0: Secret<I64>, f0: Secret<I64>, g0: Secret<I64>): Array<Secret<I64>, 5> {
+  var zeta: Secret<I64> = zeta0
+  var f: Secret<I64> = f0
+  var g: Secret<I64> = g0
+  var u: Secret<I64> = 8i64
+  var v: Secret<I64> = 0i64
+  var q: Secret<I64> = 0i64
+  var r: Secret<I64> = 8i64
+  for (i in 0u32 until 59) {
+    var m1 = zeta >> 63
+    val m2 = 0i64 -% (g & 1i64)
+    val x = (f ^ m1) -% m1
+    val y = (u ^ m1) -% m1
+    val z = (v ^ m1) -% m1
+    g = g +% (x & m2)
+    q = q +% (y & m2)
+    r = r +% (z & m2)
+    m1 = m1 & m2
+    zeta = (zeta ^ m1) -% 1i64
+    f = f +% (g & m1)
+    u = u +% (q & m1)
+    v = v +% (r & m1)
+    g = g >> 1
+    u = u << 1
+    v = v << 1
+  }
+  [zeta, u, v, q, r]
+}
+
+// (f, g) <- ((u f + v g) / 2^62, (q f + r g) / 2^62), secret-typed.
+fun gcdUpdateFgSecret(f: &mut Array<Secret<I64>, 5>, g: &mut Array<Secret<I64>, 5>,
+  t: &Array<Secret<I64>, 5>) {
+  val u = t[1]
+  val v = t[2]
+  val q = t[3]
+  val r = t[4]
+  var cf = mulWide(u, f[0]) +% mulWide(v, g[0])
+  var cg = mulWide(q, f[0]) +% mulWide(r, g[0])
+  cf = cf >> 62
+  cg = cg >> 62
+  for (i in 1u32 until 5) {
+    cf = cf +% mulWide(u, f[i]) +% mulWide(v, g[i])
+    cg = cg +% mulWide(q, f[i]) +% mulWide(r, g[i])
+    f[i - 1] = cf.truncI64() & M62
+    g[i - 1] = cg.truncI64() & M62
+    cf = cf >> 62
+    cg = cg >> 62
+  }
+  f[4] = cf.truncI64()
+  g[4] = cg.truncI64()
+}
+
+module Safegcd(M: Array<U64, 4>) {
+  const P62: Array<I64, 5> = signed62(M)                  // m, signed62
+  const P_INV62: I64 = inv62(M[0])                        // m^-1 mod 2^62
+
+  // (d, e) <- ((u d + v e) / 2^62, (q d + r e) / 2^62) mod m, keeping d and e in (-2 m, m):
+  // a multiple of m is added first so that the divisions are exact.
+  fun updateDe(d: &mut Array<I64, 5>, e: &mut Array<I64, 5>, t: &Array<I64, 5>) {
+    val sd = d[4] >> 63
+    val se = e[4] >> 63
+    var md = (t[1] & sd) +% (t[2] & se)
+    var me = (t[3] & sd) +% (t[4] & se)
+    val u = t[1]
+    val v = t[2]
+    val q = t[3]
+    val r = t[4]
+    var cd = mulWide(u, d[0]) +% mulWide(v, e[0])
+    var ce = mulWide(q, d[0]) +% mulWide(r, e[0])
+    md = md -% ((P_INV62 *% cd.truncI64() +% md) & M62)
+    me = me -% ((P_INV62 *% ce.truncI64() +% me) & M62)
+    cd = (cd +% mulWide(P62[0], md)) >> 62
+    ce = (ce +% mulWide(P62[0], me)) >> 62
+    for (i in 1u32 until 5) {
+      cd = cd +% mulWide(u, d[i]) +% mulWide(v, e[i]) +% mulWide(P62[i], md)
+      ce = ce +% mulWide(q, d[i]) +% mulWide(r, e[i]) +% mulWide(P62[i], me)
+      d[i - 1] = cd.truncI64() & M62
+      e[i - 1] = ce.truncI64() & M62
+      cd = cd >> 62
+      ce = ce >> 62
+    }
+    d[4] = cd.truncI64()
+    e[4] = ce.truncI64()
+  }
+
+  // x in (-2 m, m), signed62, times the sign of s (s = +-1) -> [0, m), 4x64.
+  fun normalize(x: &Array<I64, 5>, s: I64): Array<U64, 4> {
+    var r: Array<I64, 5> = [x[0], x[1], x[2], x[3], x[4]]
+    // add m if negative
+    val add1 = r[4] >> 63
+    for (i in 0u32 until 5) { r[i] = r[i] +% (P62[i] & add1) }
+    // negate if s < 0
+    val neg = s >> 63
+    for (i in 0u32 until 5) { r[i] = (r[i] ^ neg) -% neg }
+    // carry so that limbs 0..3 are in [0, 2^62) again
+    for (i in 0u32 until 4) {
+      r[i + 1] = r[i + 1] +% (r[i] >> 62)
+      r[i] = r[i] & M62
+    }
+    // add m if still negative, and carry again
+    val add2 = r[4] >> 63
+    for (i in 0u32 until 5) { r[i] = r[i] +% (P62[i] & add2) }
+    for (i in 0u32 until 4) {
+      r[i + 1] = r[i + 1] +% (r[i] >> 62)
+      r[i] = r[i] & M62
+    }
+    // now every limb is in [0, 2^62) (r[4] in [0, 2^8)): repack into 4 x 64 bits
+    [(r[0] | (r[1] << 62)).truncU64(), ((r[1] >> 2) | (r[2] << 60)).truncU64(),
+      ((r[2] >> 4) | (r[3] << 58)).truncU64(), ((r[3] >> 6) | (r[4] << 56)).truncU64()]
+  }
+
+  // 1 / a mod m for 0 <= a < m, in [0, m) (0 for a = 0), constant time.
+  fun inv(a: Array<U64, 4>): Array<U64, 4> {
+    var f = P62
+    var g = signed62(a)
+    var d: Array<I64, 5> = [0; 5]
+    var e: Array<I64, 5> = [1, 0, 0, 0, 0]
+    var zeta = -1i64
+    for (i in 0u32 until 10) {
+      val t = gcdSteps(zeta, f[0], g[0])
+      zeta = t[0]
+      updateDe(d, e, t)
+      gcdUpdateFg(f, g, t)
+    }
+    // now g = 0 and f = +-1 (gcd(m, a) = 1, or a = 0, f = +-m and d = 0: result 0)
+    normalize(d, f[4])
+  }
+
+  // Secret-typed (d, e) update, constant-time checked by `Secret<..>`.
+  fun updateDeSecret(d: &mut Array<Secret<I64>, 5>, e: &mut Array<Secret<I64>, 5>,
+    t: &Array<Secret<I64>, 5>) {
+    val sd = d[4] >> 63
+    val se = e[4] >> 63
+    var md = (t[1] & sd) +% (t[2] & se)
+    var me = (t[3] & sd) +% (t[4] & se)
+    val u = t[1]
+    val v = t[2]
+    val q = t[3]
+    val r = t[4]
+    var cd = mulWide(u, d[0]) +% mulWide(v, e[0])
+    var ce = mulWide(q, d[0]) +% mulWide(r, e[0])
+    md = md -% ((P_INV62 *% cd.truncI64() +% md) & M62)
+    me = me -% ((P_INV62 *% ce.truncI64() +% me) & M62)
+    cd = (cd +% mulWide(P62[0], md)) >> 62
+    ce = (ce +% mulWide(P62[0], me)) >> 62
+    for (i in 1u32 until 5) {
+      cd = cd +% mulWide(u, d[i]) +% mulWide(v, e[i]) +% mulWide(P62[i], md)
+      ce = ce +% mulWide(q, d[i]) +% mulWide(r, e[i]) +% mulWide(P62[i], me)
+      d[i - 1] = cd.truncI64() & M62
+      e[i - 1] = ce.truncI64() & M62
+      cd = cd >> 62
+      ce = ce >> 62
+    }
+    d[4] = cd.truncI64()
+    e[4] = ce.truncI64()
+  }
+
+  // Secret-typed normalize: x in (-2 m, m), signed62, times sign(s) -> [0, m), 4x64.
+  fun normalizeSecret(x: &Array<Secret<I64>, 5>, s: Secret<I64>): Array<Secret<U64>, 4> {
+    var r: Array<Secret<I64>, 5> = [x[0], x[1], x[2], x[3], x[4]]
+    val add1 = r[4] >> 63
+    for (i in 0u32 until 5) { r[i] = r[i] +% (P62[i] & add1) }
+    val neg = s >> 63
+    for (i in 0u32 until 5) { r[i] = (r[i] ^ neg) -% neg }
+    for (i in 0u32 until 4) {
+      r[i + 1] = r[i + 1] +% (r[i] >> 62)
+      r[i] = r[i] & M62
+    }
+    val add2 = r[4] >> 63
+    for (i in 0u32 until 5) { r[i] = r[i] +% (P62[i] & add2) }
+    for (i in 0u32 until 4) {
+      r[i + 1] = r[i + 1] +% (r[i] >> 62)
+      r[i] = r[i] & M62
+    }
+    [(r[0] | (r[1] << 62)).truncU64(), ((r[1] >> 2) | (r[2] << 60)).truncU64(),
+      ((r[2] >> 4) | (r[3] << 58)).truncU64(), ((r[3] >> 6) | (r[4] << 56)).truncU64()]
+  }
+
+  // 1 / a mod m for secret a in [0, m) (0 for a = 0), compiler-verified constant time.
+  fun invSecret(a: Array<Secret<U64>, 4>): Array<Secret<U64>, 4> {
+    var f: Array<Secret<I64>, 5> = [P62[0], P62[1], P62[2], P62[3], P62[4]]
+    var g = signed62Secret(a)
+    var d: Array<Secret<I64>, 5> = [0; 5]
+    var e: Array<Secret<I64>, 5> = [1, 0, 0, 0, 0]
+    var zeta: Secret<I64> = -1i64
+    for (i in 0u32 until 10) {
+      val t = gcdStepsSecret(zeta, f[0], g[0])
+      zeta = t[0]
+      updateDeSecret(d, e, t)
+      gcdUpdateFgSecret(f, g, t)
+    }
+    normalizeSecret(d, f[4])
+  }
+
+}
+
+// ---- laws ----------------------------------------------------------------------------
+
+// signed62 splits any 256-bit integer into four 62-bit non-negative limbs and an 8-bit top limb.
+private fun signed62Bounded(a0: U64, a1: U64, a2: U64, a3: U64): Bool {
+  val s = signed62([a0, a1, a2, a3])
+  s[0] >= 0i64 && s[0] <= M62 && s[1] >= 0i64 && s[1] <= M62 &&
+    s[2] >= 0i64 && s[2] <= M62 && s[3] >= 0i64 && s[3] <= M62 &&
+    s[4] >= 0i64 && s[4] < 256i64
+}
+
+law signed62_bounds(a0: U64, a1: U64, a2: U64, a3: U64): signed62Bounded(a0, a1, a2, a3)
+  proof by
+    simp
+    bv
+
+// Repacking signed62(a) with normalize's 62->64 bit formula recovers a identically.
+private fun signed62Repacks(a0: U64, a1: U64, a2: U64, a3: U64): Bool {
+  val r = signed62([a0, a1, a2, a3])
+  (r[0] | (r[1] << 62)).truncU64() == a0 &&
+    ((r[1] >> 2) | (r[2] << 60)).truncU64() == a1 &&
+    ((r[2] >> 4) | (r[3] << 58)).truncU64() == a2 &&
+    ((r[3] >> 6) | (r[4] << 56)).truncU64() == a3
+}
+
+law signed62_repack(a0: U64, a1: U64, a2: U64, a3: U64): signed62Repacks(a0, a1, a2, a3)
+  proof by
+    simp
+    bv
+
+// The secret-typed limb split matches signed62 limb for limb.
+private fun signed62SecretMatches(a0: U64, a1: U64, a2: U64, a3: U64): Secret<Bool> {
+  val p = signed62([a0, a1, a2, a3])
+  val s = signed62Secret([a0, a1, a2, a3])
+  (s[0] == p[0]) & (s[1] == p[1]) & (s[2] == p[2]) & (s[3] == p[3]) & (s[4] == p[4])
+}
+
+law signed62_secret_equiv(a0: U64, a1: U64, a2: U64, a3: U64):
+  signed62SecretMatches(a0, a1, a2, a3)
+  proof by
+    simp
+    bv
+
+// Branchless conditional negation in gcdSteps/normalize: (x ^ (m >> 63)) -% (m >> 63).
+law divstep_mask_neg(x: I64, m: I64):
+  ((x ^ (m >> 63)) -% (m >> 63)) == (if (m < 0i64) { 0i64 -% x } else { x })
+  proof by bv

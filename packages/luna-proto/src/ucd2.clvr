@@ -1,0 +1,185 @@
+package luna.proto
+
+// UCD2 packet checksum and framing codec (Insta360 Luna Ultra TCP 6666 & BLE BE80).
+//
+// Outer frame layout (little-endian):
+//   [0..3]   ASCII "UCD2" (0x55 0x43 0x44 0x32)
+//   [4]      version 0x01
+//   [5]      header length 0x0C (12) for standard TCP/BLE frames (or 0x2B for encrypted BLE)
+//   [6]      frame type: 0x01 Media, 0x04 Message, 0x05 Stream
+//   [7]      sequence (u8, wraps mod 256)
+//   [8..11]  message byte length (u32 LE), excludes outer header & checksum
+//   [12..]   body (messageLength bytes)
+//   [end-4]  checksum (u32 LE)
+
+const UCD2_OUTER_HEADER_LEN: U64 = 12u64
+const UCD2_INNER_HEADER_LEN: U64 = 9u64
+const UCD2_CHECKSUM_LEN: U64 = 4u64
+const UCD2_VERSION: U8 = 0x01u8
+const UCD2_MAX_BODY_LEN: U64 = 8u64 * 1024u64 * 1024u64
+const UCD2_POLY: U32 = 0x04C11DB7u32
+
+const UCD2_TYPE_MEDIA: U8 = 0x01u8
+const UCD2_TYPE_MESSAGE: U8 = 0x04u8
+const UCD2_TYPE_STREAM: U8 = 0x05u8
+
+private fun buildUcd2Table(): Array<U32, 256> {
+  var t: Array<U32, 256> = [0u32; 256]
+  for (i in 0u32 until 256u32) {
+    var c = i << 24
+    for (k in 0u32 until 8u32) {
+      c = if ((c & 0x80000000u32) != 0u32) { (c << 1) ^ UCD2_POLY } else { c << 1 }
+    }
+    t[i.toU64()] = c
+  }
+  t
+}
+
+const UCD2_CRC_TABLE: Array<U32, 256> = buildUcd2Table()
+
+// Compute the 4-round MSB-first UCD2 checksum (NOT standard CRC-32).
+fun ucd2ChecksumRange(raw: &Bytes, from: U64, len: U64): U32 {
+  var acc = 0xFFFFFFFFu32
+  val end = if (from +% len > raw.len) { raw.len } else { from +% len }
+  var i = from
+  while (i < end) decreases (end - i) {
+    acc = acc ^ raw[i].toU32()
+    for (round in 0u32 until 4u32) {
+      val idx = ((acc >> 24) & 0xFFu32).toU64()
+      acc = (acc << 8) ^ UCD2_CRC_TABLE[idx]
+    }
+    i = i + 1u64
+  }
+  acc
+}
+
+fun ucd2Checksum(raw: &Bytes): U32 = ucd2ChecksumRange(raw, 0u64, raw.len)
+
+data Ucd2Frame(val frameType: U8, val sequence: U8, val body: Bytes)
+
+enum Ucd2ReadStatus { ReadOk, NeedMoreData, InvalidFrame }
+
+data Ucd2ReadResult(val status: Ucd2ReadStatus, val frame: Ucd2Frame, val consumed: U64)
+
+fun ucd2TotalLength(bodyLen: U64): U64 = UCD2_OUTER_HEADER_LEN +% bodyLen +% UCD2_CHECKSUM_LEN
+
+fun ucd2Encode(frameType: U8, sequence: U8, body: &Bytes): Bytes {
+  val msgLen = body.len
+  var out = Bytes()
+  out.push(0x55u8) // 'U'
+  out.push(0x43u8) // 'C'
+  out.push(0x44u8) // 'D'
+  out.push(0x32u8) // '2'
+  out.push(UCD2_VERSION)
+  out.push(UCD2_OUTER_HEADER_LEN.truncU8())
+  out.push(frameType)
+  out.push(sequence)
+  out.pushLe32(msgLen.truncU32())
+  out.append(body)
+  val crc = ucd2Checksum(out)
+  out.pushLe32(crc)
+  out
+}
+
+fun ucd2HasMagicAt(buf: &Bytes, off: U64): Bool {
+  if (off +% 4u64 > buf.len) { return false }
+  buf[off] == 0x55u8 && buf[off +% 1u64] == 0x43u8 && buf[off +% 2u64] == 0x44u8 && buf[off +% 3u64] == 0x32u8
+}
+
+fun ucd2TryRead(buf: &Bytes, off: U64): Ucd2ReadResult {
+  val empty = Ucd2Frame(0u8, 0u8, Bytes())
+  if (off > buf.len || buf.len - off < UCD2_OUTER_HEADER_LEN) {
+    return Ucd2ReadResult(Ucd2ReadStatus.NeedMoreData, empty, 0u64)
+  }
+  if (!ucd2HasMagicAt(buf, off)) {
+    return Ucd2ReadResult(Ucd2ReadStatus.InvalidFrame, empty, 0u64)
+  }
+  if (buf[off +% 5u64] != UCD2_OUTER_HEADER_LEN.truncU8()) {
+    return Ucd2ReadResult(Ucd2ReadStatus.InvalidFrame, empty, 0u64)
+  }
+  val msgLen = (buf.getLe32(off +% 8u64) ?: 0u32).toU64()
+  if (msgLen > UCD2_MAX_BODY_LEN) {
+    return Ucd2ReadResult(Ucd2ReadStatus.InvalidFrame, empty, 0u64)
+  }
+  val total = UCD2_OUTER_HEADER_LEN +% msgLen +% UCD2_CHECKSUM_LEN
+  if (buf.len - off < total) {
+    return Ucd2ReadResult(Ucd2ReadStatus.NeedMoreData, empty, 0u64)
+  }
+  val expected = buf.getLe32(off +% UCD2_OUTER_HEADER_LEN +% msgLen) ?: 0u32
+  val actual = ucd2ChecksumRange(buf, off, UCD2_OUTER_HEADER_LEN +% msgLen)
+  if (expected != actual) {
+    return Ucd2ReadResult(Ucd2ReadStatus.InvalidFrame, empty, 0u64)
+  }
+  var body = Bytes()
+  body.append(buf.sub(off +% UCD2_OUTER_HEADER_LEN, msgLen))
+  val f = Ucd2Frame(buf[off +% 6u64], buf[off +% 7u64], body)
+  Ucd2ReadResult(Ucd2ReadStatus.ReadOk, f, total)
+}
+
+// Streaming resync parser: accumulates bytes and drains complete valid UCD2 frames.
+data Ucd2StreamParser(val pending: Bytes, val droppedBytes: U64, val invalidFrames: U64)
+
+fun ucd2ParserNew(): Ucd2StreamParser = Ucd2StreamParser(Bytes(), 0u64, 0u64)
+
+fun Ucd2StreamParser.feed(&mut this, chunk: &Bytes): Buf<Ucd2Frame> {
+  var frames = Buf<Ucd2Frame>()
+  var buf = Bytes()
+  buf.append(this.pending)
+  buf.append(chunk)
+  var pos = 0u64
+  var dropped = this.droppedBytes
+  var invalid = this.invalidFrames
+  var needMore = false
+
+  while (pos < buf.len && !needMore) decreases (buf.len - pos) {
+    if (!ucd2HasMagicAt(buf, pos)) {
+      val rem = buf.len - pos
+      if (rem < 4u64 && buf[pos] == 0x55u8) {
+        needMore = true
+      } else {
+        pos = pos + 1u64
+        dropped = dropped +% 1u64
+      }
+    } else {
+      val res = ucd2TryRead(buf, pos)
+      when (res.status) {
+        Ucd2ReadStatus.ReadOk -> {
+          frames.push(res.frame.share())
+          pos = pos + res.consumed
+        }
+        Ucd2ReadStatus.NeedMoreData -> { needMore = true }
+        Ucd2ReadStatus.InvalidFrame -> {
+          pos = pos + 1u64
+          invalid = invalid +% 1u64
+          dropped = dropped +% 1u64
+        }
+      }
+    }
+  }
+
+  var remBuf = Bytes()
+  if (pos < buf.len) {
+    remBuf.append(buf.sub(pos, buf.len - pos))
+  }
+  this = Ucd2StreamParser(remBuf, dropped, invalid)
+  frames
+}
+
+// ---- Formal laws -------------------------------------------------------------------------
+
+// Total encoded frame size never overflows for valid body lengths up to UCD2_MAX_BODY_LEN.
+law ucd2_frame_size_bounded(bodyLen: U64):
+  bodyLen > UCD2_MAX_BODY_LEN || (
+    ucd2TotalLength(bodyLen) >= bodyLen &&
+    ucd2TotalLength(bodyLen) == bodyLen + 16u64
+  )
+  proof by bv
+
+// Captured real GetOptions frame checksum reproduces 0x7C8E007C.
+fun checkUcd2FixtureChecksum(): Bool {
+  val frame = b"\x55\x43\x44\x32\x01\x0c\x04\x10\x0f\x00\x00\x00\x08\x00\x02\x01\x00\x00\x80\x00\x00\x08\x30\x08\x0f\x08\x0b"
+  ucd2Checksum(frame) == 0x7C8E007Cu32
+}
+
+law ucd2_fixture_checksum_exact(): checkUcd2FixtureChecksum()
+  proof by decide

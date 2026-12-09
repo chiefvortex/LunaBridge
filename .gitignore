@@ -1,5 +1,14 @@
 bin/
 obj/
+build/
+out/
+packages/*/build/
+cmd/*/build/
+*.o
+.DS_Store
+__pycache__/
+*.pyc
+lunabridge-replay-*.hevc
 *.user
 .vs/
 TestResults/

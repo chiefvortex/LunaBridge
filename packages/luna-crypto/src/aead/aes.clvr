@@ -1,0 +1,172 @@
+package luna.crypto
+
+// AES-128 (FIPS 197) and its counter mode (SP 800-38A) with the 32-bit counter of GCM
+// (SP 800-38D §6.2), on the hardware intrinsics `aesEncRound`, `aesEncRound4`, ...
+// (SPEC-v1 §8.2): AESE/AESMC on Arm and AES-NI on x86 where the C target has them, and the
+// constant-time reference bodies (a bitsliced S-box circuit) everywhere else.
+//
+//   aes128_expand(rk, key)            the 11 round keys, 16 bytes each
+//   aes128_encrypt(out, rk, inp)      one block
+//   aes128_expand_dec(dk, rk)         the round keys of the equivalent inverse cipher
+//   aes128_decrypt(out, dk, inp)      one block
+//   aes128_ctr32(out, inp, rk, ctr)   out = inp xor the key stream from counter block `ctr`
+//
+// The counter mode runs eight blocks at a time: two `aesEncRound4` per round key.
+//
+// Secret data: the key, the round keys and the blocks are `Secret<..>` (SPEC-v1 §9): no
+// branch, index or trap depends on them. `aes128_ctr32` takes a public input and declassifies
+// its output (the ciphertext, or the plaintext of a caller that decrypts); this is the
+// module's only `declassify`.
+//
+// Expected values: tests/models/crypto/aes_ref.py (FIPS 197, SP 800-38A and a model of both).
+
+private inline fun roundKey(rk: &Array<Secret<U8>, 176>, r: U64): Secret<Vec<U8, 16>> =
+  Vec<U8, 16>.loadLe(rk, 16u64 * r)
+
+// KeyExpansion (FIPS 197 §5.2). Words are little-endian, so RotWord is a rotation to the
+// right by one byte and Rcon is in the low byte.
+@noabort(strict)
+export fun aes128_expand(rk: &mut Array<Secret<U8>, 176>, key: &Array<Secret<U8>, 16>) {
+  var w0 = key.loadLe32(0)
+  var w1 = key.loadLe32(4)
+  var w2 = key.loadLe32(8)
+  var w3 = key.loadLe32(12)
+  rk.storeLe32(0, w0)
+  rk.storeLe32(4, w1)
+  rk.storeLe32(8, w2)
+  rk.storeLe32(12, w3)
+  var rcon = 1u32
+  for (r in 1u64 until 11u64) {
+    w0 = w0 ^ aesSubWord(rotr(w3, 8)) ^ rcon
+    w1 = w1 ^ w0
+    w2 = w2 ^ w1
+    w3 = w3 ^ w2
+    rcon = (rcon << 1) ^ (0x11Bu32 & (0u32 -% (rcon >> 7)))
+    rk.storeLe32(16u64 * r, w0)
+    rk.storeLe32(16u64 * r + 4u64, w1)
+    rk.storeLe32(16u64 * r + 8u64, w2)
+    rk.storeLe32(16u64 * r + 12u64, w3)
+  }
+}
+
+// The decryption round keys (FIPS 197 §5.3.5): InvMixColumns of the middle ones.
+@noabort(strict)
+export fun aes128_expand_dec(dk: &mut Array<Secret<U8>, 176>, rk: &Array<Secret<U8>, 176>) {
+  roundKey(rk, 0).storeLe(dk, 0)
+  for (r in 1u64 until 10u64) { aesInvMixColumns(roundKey(rk, r)).storeLe(dk, 16u64 * r) }
+  roundKey(rk, 10).storeLe(dk, 160)
+}
+
+// Cipher (FIPS 197 §5.1) on one block.
+@noabort(strict)
+export fun aes128_encrypt(out: &mut Array<Secret<U8>, 16>, rk: &Array<Secret<U8>, 176>,
+  inp: &Array<Secret<U8>, 16>) {
+  var s = Vec<U8, 16>.loadLe(inp, 0) ^ roundKey(rk, 0)
+  for (r in 1u64 until 10u64) { s = aesEncRound(s, roundKey(rk, r)) }
+  aesEncLastRound(s, roundKey(rk, 10)).storeLe(out, 0)
+}
+
+// EqInvCipher (FIPS 197 §5.3.5) on one block; `dk` from `aes128_expand_dec`.
+@noabort(strict)
+export fun aes128_decrypt(out: &mut Array<Secret<U8>, 16>, dk: &Array<Secret<U8>, 176>,
+  inp: &Array<Secret<U8>, 16>) {
+  var s = Vec<U8, 16>.loadLe(inp, 0) ^ roundKey(dk, 10)
+  for (r in 0u64 until 9u64) { s = aesDecRound(s, roundKey(dk, 9u64 - r)) }
+  aesDecLastRound(s, roundKey(dk, 0)).storeLe(out, 0)
+}
+
+// The counter block `base` with the big-endian 32-bit counter `c` in its last four bytes,
+// xor the first round key.
+private inline fun counter(
+  base: Vec<U32, 4>,
+  c: U32,
+  k0: Secret<Vec<U8, 16>>
+): Secret<Vec<U8, 16>> =
+  Vec<U8, 16>.from(base.withLane(3, byteSwap(c))) ^ k0
+
+private inline fun xorOut(o: &mut Bytes, inp: &Bytes, off: U64, ks: Secret<Vec<U8, 16>>)
+  requires off <= o.len && 16u64 <= o.len - off && off <= inp.len && 16u64 <= inp.len - off
+{
+  declassify(ks ^ Vec<U8, 16>.loadLe(inp, off)).storeLe(o, off)
+}
+
+// Eight counter blocks c .. c+7.
+private inline fun ctr8(o: &mut Array<U8, 128>, inp: &Array<U8, 128>,
+  rk: &Array<Secret<U8>, 176>, base: Vec<U32, 4>, c: U32) {
+  val k0 = roundKey(rk, 0)
+  var a0 = counter(base, c, k0)
+  var a1 = counter(base, c +% 1, k0)
+  var a2 = counter(base, c +% 2, k0)
+  var a3 = counter(base, c +% 3, k0)
+  var b0 = counter(base, c +% 4, k0)
+  var b1 = counter(base, c +% 5, k0)
+  var b2 = counter(base, c +% 6, k0)
+  var b3 = counter(base, c +% 7, k0)
+  for (r in 1u64 until 10u64) {
+    val k = roundKey(rk, r)
+    val (c0, c1, c2, c3) = aesEncRound4(a0, a1, a2, a3, k)
+    val (d0, d1, d2, d3) = aesEncRound4(b0, b1, b2, b3, k)
+    a0 = c0; a1 = c1; a2 = c2; a3 = c3
+    b0 = d0; b1 = d1; b2 = d2; b3 = d3
+  }
+  val k10 = roundKey(rk, 10)
+  val (c0, c1, c2, c3) = aesEncLastRound4(a0, a1, a2, a3, k10)
+  val (d0, d1, d2, d3) = aesEncLastRound4(b0, b1, b2, b3, k10)
+  xorOut(o, inp, 0, c0)
+  xorOut(o, inp, 16, c1)
+  xorOut(o, inp, 32, c2)
+  xorOut(o, inp, 48, c3)
+  xorOut(o, inp, 64, d0)
+  xorOut(o, inp, 80, d1)
+  xorOut(o, inp, 96, d2)
+  xorOut(o, inp, 112, d3)
+}
+
+// Four counter blocks c .. c+3.
+private inline fun ctr4(o: &mut Array<U8, 64>, inp: &Array<U8, 64>,
+  rk: &Array<Secret<U8>, 176>, base: Vec<U32, 4>, c: U32) {
+  val k0 = roundKey(rk, 0)
+  var a0 = counter(base, c, k0)
+  var a1 = counter(base, c +% 1, k0)
+  var a2 = counter(base, c +% 2, k0)
+  var a3 = counter(base, c +% 3, k0)
+  for (r in 1u64 until 10u64) {
+    val (c0, c1, c2, c3) = aesEncRound4(a0, a1, a2, a3, roundKey(rk, r))
+    a0 = c0; a1 = c1; a2 = c2; a3 = c3
+  }
+  val (c0, c1, c2, c3) = aesEncLastRound4(a0, a1, a2, a3, roundKey(rk, 10))
+  xorOut(o, inp, 0, c0)
+  xorOut(o, inp, 16, c1)
+  xorOut(o, inp, 32, c2)
+  xorOut(o, inp, 48, c3)
+}
+
+// out = inp xor AES-128(ctr), AES-128(ctr + 1), ..: the counter is the last four bytes of the
+// block, big-endian, and wraps to 0 after 2^32 - 1 (inc_32 of SP 800-38D §6.2). A message must
+// not reach that point: the key stream would repeat after 2^32 blocks. The only trap is the
+// precondition.
+export fun aes128_ctr32(out: &mut Bytes, inp: &Bytes, rk: &Array<Secret<U8>, 176>,
+  ctr: &Array<U8, 16>)
+  requires out.len == inp.len
+{
+  val base = Vec<U32, 4>.loadLe(ctr, 0)
+  val c0 = byteSwap(base.lane(3))
+  val n = inp.len
+  for (i in 0u64 until n / 128u64) {
+    ctr8(out.sub(128u64 * i, 128), inp.sub(128u64 * i, 128), rk, base, c0 +% 8u32 *% i.truncU32())
+  }
+  val tail = n % 128u64
+  if (tail == 0u64) { return }
+  // the last blocks through a padded buffer
+  val bulk = n - tail
+  val c = c0 +% (bulk / 16u64).truncU32()
+  var ib: Array<U8, 128> = [0; 128]
+  var ob: Array<U8, 128> = [0; 128]
+  ib.sub(0u64, tail).copyFrom(inp.sub(bulk, tail))
+  if (tail <= 64u64) {
+    ctr4(ob.sub(0, 64), ib.sub(0, 64), rk, base, c)
+  } else {
+    ctr8(ob, ib, rk, base, c)
+  }
+  out.sub(bulk, tail).copyFrom(ob.sub(0u64, tail))
+}

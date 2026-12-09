@@ -1,0 +1,93 @@
+package luna.proto
+
+// HEVC Annex-B NAL unit & access unit splitter.
+// Preserves exact byte boundaries (including 3- and 4-byte start codes) so transport roundtrips
+// reconstruct the elementary stream identically.
+
+data NalUnit(val offset: U64, val length: U64, val startCodeLen: U64, val nalType: U8)
+
+fun NalUnit.payloadOffset(&this): U64 = this.offset +% this.startCodeLen
+
+fun splitNalUnits(raw: &Bytes): Buf<NalUnit> {
+  var starts = Buf<U64>()
+  var scLens = Buf<U64>()
+  var i = 0u64
+  while (i + 3u64 <= raw.len) decreases (raw.len - i) {
+    if (raw[i] == 0u8 && raw[i +% 1u64] == 0u8 && raw[i +% 2u64] == 1u8) {
+      var off = i
+      var sc = 3u64
+      if (i > 0u64 && raw[i - 1u64] == 0u8 && (i < 2u64 || raw[i - 2u64] != 0u8)) {
+        off = i - 1u64
+        sc = 4u64
+      }
+      starts.push(off)
+      scLens.push(sc)
+      i = i + 3u64
+    } else {
+      i = i + 1u64
+    }
+  }
+
+  var out = Buf<NalUnit>()
+  for (n in 0u64 until starts.len) {
+    val start = starts[n]
+    val end = if (n + 1u64 < starts.len) { starts[n + 1u64] } else { raw.len }
+    val sc = scLens[n]
+    val pOff = start +% sc
+    val nalType = if (pOff +% 1u64 < raw.len) {
+      (raw[pOff] >> 1) & 0x3Fu8
+    } else {
+      0u8
+    }
+    out.push(NalUnit(start, end -% start, sc, nalType))
+  }
+  out
+}
+
+fun splitAccessUnits(raw: &Bytes): Buf<Bytes> {
+  val nals = splitNalUnits(raw)
+  var aus = Buf<Bytes>()
+  if (nals.len == 0u64) { return aus }
+
+  var boundaries = Buf<U64>()
+  boundaries.push(nals[0u64].offset)
+  var hasVcl = false
+
+  for (k in 0u64 until nals.len) {
+    val nal = nals[k]
+    val isVcl = nal.nalType <= 31u8
+    var firstSlice = false
+    if (isVcl) {
+      val fsByte = nal.offset +% nal.startCodeLen +% 2u64
+      if (fsByte < raw.len) {
+        firstSlice = (raw[fsByte] & 0x80u8) != 0u8
+      }
+    }
+    if (firstSlice && hasVcl) {
+      boundaries.push(nal.offset)
+    }
+    if (isVcl) { hasVcl = true }
+  }
+  boundaries.push(raw.len)
+
+  for (k in 0u64 until boundaries.len - 1u64) {
+    val start = boundaries[k]
+    val end = boundaries[k + 1u64]
+    if (end > start) {
+      var au = Bytes()
+      au.append(raw.sub(start, end -% start))
+      aus.push(au)
+    }
+  }
+  aus
+}
+
+// True when the access unit contains an IDR (19/20), CRA (21), or BLA (16/17/18) NAL.
+fun isRandomAccessPoint(accessUnit: &Bytes): Bool {
+  val nals = splitNalUnits(accessUnit)
+  for (i in 0u64 until nals.len) {
+    val t = nals[i].nalType
+    if (t >= 16u8 && t <= 21u8) { return true }
+  }
+  false
+}

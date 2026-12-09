@@ -1,0 +1,52 @@
+// Standalone formal laws discharged by CleverLang's built-in bit-vector (BV) kernel
+// (`clever prove packages/luna-proto/src/proto_laws.clvr`), requiring zero external Lean toolchain.
+
+const LAW_UCD2_OUTER_HDR: U64 = 12u64
+const LAW_UCD2_CRC_LEN: U64 = 4u64
+const LAW_UCD2_MAX_BODY: U64 = 8388608u64
+
+fun lawUcd2TotalLength(bodyLen: U64): U64 = LAW_UCD2_OUTER_HDR +% bodyLen +% LAW_UCD2_CRC_LEN
+
+law ucd2_total_length_exact_and_no_overflow(bodyLen: U64):
+  bodyLen > LAW_UCD2_MAX_BODY || (
+    lawUcd2TotalLength(bodyLen) == bodyLen + 16u64 &&
+    lawUcd2TotalLength(bodyLen) >= bodyLen
+  )
+  proof by bv
+
+fun lawProtoMakeTag(field: U32, wireType: U8): U64 =
+  (field.toU64() << 3) | (wireType & 7u8).toU64()
+
+law proto_tag_roundtrip_bv(field: U32, wire: U8):
+  field >= 536870912u32 || wire >= 8u8 || (
+    (lawProtoMakeTag(field, wire) >> 3).truncU32() == field &&
+    (lawProtoMakeTag(field, wire) & 7u64).truncU8() == wire
+  )
+  proof by bv
+
+// ZigZag32 over raw 32-bit bit-patterns (U32) avoids signed-int exclusion in BV kernel.
+fun lawZigZag32Bits(x: U32): U32 = (x << 1) ^ (0u32 -% (x >> 31))
+fun lawUnZigZag32Bits(z: U32): U32 = (z >> 1) ^ (0u32 -% (z & 1u32))
+
+law zigzag32_bijection_bv(x: U32):
+  lawUnZigZag32Bits(lawZigZag32Bits(x)) == x &&
+  lawZigZag32Bits(lawUnZigZag32Bits(x)) == x
+  proof by bv
+
+// LBR1 FrameRing NV12 frame byte & total shared-memory mapping bounds (4 slots, <= 8K resolution).
+fun lawNv12Bytes(stride: U64, height: U64): U64 = (stride *% height *% 3u64) >> 1
+fun lawRingBytes(frameBytes: U64, slots: U64): U64 = 4096u64 +% frameBytes *% slots
+
+law frame_ring_geometry_overflow_free(w16: U16, h16: U16, s8: U8):
+  w16 == 0u16 || w16 > 7680u16 || h16 == 0u16 || h16 > 4320u16 || s8 == 0u8 || s8 > 16u8 || (
+    lawNv12Bytes(w16.toU64(), h16.toU64()) >= w16.toU64() *% h16.toU64() &&
+    lawRingBytes(lawNv12Bytes(w16.toU64(), h16.toU64()), s8.toU64()) > 4096u64 &&
+    lawRingBytes(lawNv12Bytes(w16.toU64(), h16.toU64()), s8.toU64()) < 1073741824u64
+  )
+  proof by bv
+
+fun lawClampStickU32(mag: U32): U32 = if (mag > 99u32) { 99u32 } else { mag }
+
+law stick_clamp_bounded(mag: U32):
+  lawClampStickU32(mag) <= 99u32
+  proof by bv

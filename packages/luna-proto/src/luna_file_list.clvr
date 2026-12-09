@@ -1,0 +1,159 @@
+package luna.proto
+
+// Camera SD card file listing (cmd 13 GET_FILE_LIST, cmd 38 GET_FILEINFO_LIST)
+// and clip grouping/URL helpers (http://<cameraIp>:80/<uri>).
+
+const MEDIA_TYPE_VIDEO: U64 = 0u64
+const MEDIA_TYPE_PHOTO: U64 = 1u64
+const MEDIA_TYPE_VIDEO_AND_PHOTO: U64 = 2u64
+const FILE_LIST_DEFAULT_PAGE_SIZE: U64 = 200u64
+
+data LunaClipEntry(val uri: String, val fileType: U32)
+
+data LunaClipInfo(
+  val uri: String,
+  val filePath: String,
+  val createdUnixMs: U64,
+  val durationMs: U32,
+  val fileCategory: U32,
+  val subMediaType: U32,
+  val lrvUri: String
+)
+
+fun buildGetFileListBody(mediaType: U64, start: U64, limit: U64, location: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, mediaType)
+  protoWriteVarintField(out, 2u32, start)
+  protoWriteVarintField(out, 3u32, limit)
+  protoWriteVarintField(out, 4u32, location)
+  out
+}
+
+fun buildGetFileInfoListBody(location: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, location)
+  out
+}
+
+data FileListParseResult(val ok: Bool, val entries: Buf<LunaClipEntry>, val totalCount: U32)
+
+fun tryParseFileList(payload: &Bytes): FileListParseResult {
+  var entries = Buf<LunaClipEntry>()
+  val items = protoGetAllBytesField(payload, 3u32)
+  for (i in 0u64 until items.len) {
+    val item = items[i].share()
+    val uriB = protoGetBytesField(item, 1u32)
+    if (uriB != null && uriB.len > 0u64) {
+      val uriStr = String.fromUtf8(uriB)
+      if (uriStr != null) {
+        val ft = (protoGetVarintField(item, 2u32) ?: 0u64).truncU32()
+        entries.push(LunaClipEntry(uriStr, ft))
+      }
+    }
+  }
+
+  // Fallback for older firmware: URIs directly in repeated field 1
+  if (entries.len == 0u64) {
+    val uris = protoGetAllBytesField(payload, 1u32)
+    for (i in 0u64 until uris.len) {
+      val u = uris[i].share()
+      if (u.len > 0u64) {
+        val uriStr = String.fromUtf8(u)
+        if (uriStr != null) {
+          entries.push(LunaClipEntry(uriStr, 0u32))
+        }
+      }
+    }
+  }
+
+  val f2 = protoGetVarintField(payload, 2u32)
+  if (entries.len == 0u64 && f2 == null && items.len == 0u64) {
+    return FileListParseResult(false, entries, 0u32)
+  }
+  val total = (f2 ?: entries.len).truncU32()
+  FileListParseResult(true, entries, total)
+}
+
+fun clipFileName(pathOrUri: &String): String {
+  val b = pathOrUri.utf8
+  var lastSlash = 0u64
+  var found = false
+  for (i in 0u64 until b.len) {
+    if (b[i] == 47u8 || b[i] == 92u8) {
+      lastSlash = i
+      found = true
+    }
+  }
+  if (!found) { return pathOrUri.share() }
+  var out = Bytes()
+  val start = lastSlash +% 1u64
+  if (start < b.len) { out.append(b.sub(start, b.len - start)) }
+  String.fromUtf8(out) ?: ""
+}
+
+// Stem without directory or extension, normalizing LRV_ and VID_ prefixes to the same stem.
+fun clipGroupKey(uri: &String): String {
+  val name = clipFileName(uri)
+  val b = name.utf8
+  var dot = b.len
+  for (i in 0u64 until b.len) {
+    if (b[i] == 46u8) { dot = i }
+  }
+  var stem = Bytes()
+  var start = 0u64
+  if (dot >= 4u64 &&
+      ((b[0u64] == 86u8 && b[1u64] == 73u8 && b[2u64] == 68u8 && b[3u64] == 95u8) ||
+       (b[0u64] == 76u8 && b[1u64] == 82u8 && b[2u64] == 86u8 && b[3u64] == 95u8))) {
+    start = 4u64
+  }
+  if (dot > start) { stem.append(b.sub(start, dot - start)) }
+  String.fromUtf8(stem) ?: name.share()
+}
+
+fun clipIsLowRes(uri: &String): Bool {
+  val name = clipFileName(uri)
+  name.endsWith(".lrv") || name.endsWith(".LRV") || name.startsWith("LRV_")
+}
+
+fun clipHttpPath(uri: &String): String {
+  if (uri.startsWith("/")) { return uri.share() }
+  var out = Bytes()
+  out.push(47u8)
+  out.append(uri.utf8)
+  String.fromUtf8(out) ?: "/"
+}
+
+// Group VID_x.mp4 and LRV_x.lrv entries into one LunaClipInfo per recording, preserving camera order.
+fun groupClipEntries(entries: &Buf<LunaClipEntry>): Buf<LunaClipInfo> {
+  var clips = Buf<LunaClipInfo>()
+  for (i in 0u64 until entries.len) {
+    val e = entries[i].share()
+    val key = clipGroupKey(e.uri)
+    val isLrv = clipIsLowRes(e.uri)
+    var foundIdx = 0u64
+    var found = false
+    for (j in 0u64 until clips.len) {
+      if (!found && clipGroupKey(clips[j].uri) == key) {
+        found = true
+        foundIdx = j
+      }
+    }
+    if (!found) {
+      if (isLrv) {
+        clips.push(LunaClipInfo(e.uri.share(), e.uri.share(), 0u64, 0u32, 0u32, 0u32, e.uri.share()))
+      } else {
+        clips.push(LunaClipInfo(e.uri.share(), e.uri.share(), 0u64, 0u32, 0u32, 0u32, ""))
+      }
+    } else if (!isLrv) {
+      val cur = clips[foundIdx].share()
+      val lrv = if (cur.lrvUri.utf8.len > 0u64) { cur.lrvUri.share() } else { cur.uri.share() }
+      clips[foundIdx] = LunaClipInfo(e.uri.share(), e.uri.share(), cur.createdUnixMs, cur.durationMs, cur.fileCategory, cur.subMediaType, lrv)
+    } else {
+      val cur = clips[foundIdx].share()
+      if (cur.lrvUri.utf8.len == 0u64) {
+        clips[foundIdx] = LunaClipInfo(cur.uri.share(), cur.filePath.share(), cur.createdUnixMs, cur.durationMs, cur.fileCategory, cur.subMediaType, e.uri.share())
+      }
+    }
+  }
+  clips
+}

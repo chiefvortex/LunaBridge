@@ -1,0 +1,138 @@
+package luna.proto
+
+// Command codes, media subtypes, and message envelopes for Insta360 Luna Ultra TCP 6666.
+
+const CMD_START_LIVE: U16 = 1u16
+const CMD_STOP_LIVE: U16 = 2u16
+const CMD_START_CAPTURE: U16 = 4u16
+const CMD_STOP_CAPTURE: U16 = 5u16
+const CMD_SET_OPTIONS: U16 = 7u16
+const CMD_GET_OPTIONS: U16 = 8u16
+const CMD_SET_PHOTOGRAPHY_OPTIONS: U16 = 9u16
+const CMD_GET_PHOTOGRAPHY_OPTIONS: U16 = 10u16
+const CMD_GET_FILE_EXTRA: U16 = 11u16
+const CMD_DELETE_FILES: U16 = 12u16
+const CMD_GET_FILE_LIST: U16 = 13u16
+const CMD_CAPTURE_STATUS: U16 = 15u16
+const CMD_GET_MINI_THUMBNAIL: U16 = 30u16
+const CMD_GET_FILE_INFO_LIST: U16 = 38u16
+const CMD_AUTH_CHECK: U16 = 39u16
+const CMD_OPEN_OLED: U16 = 49u16
+const CMD_STREAM_IFRAME: U16 = 105u16
+const CMD_WAKE_GIMBAL: U16 = 118u16
+const CMD_PREVIEW_MODE_SET: U16 = 128u16
+const CMD_PREVIEW_MODE_GET: U16 = 129u16
+const CMD_START_CAMERA_LIVE: U16 = 137u16
+const CMD_STOP_CAMERA_LIVE: U16 = 144u16
+const CMD_GET_STORAGE: U16 = 166u16
+const CMD_TRACK_USER_OPS: U16 = 208u16
+const CMD_SET_CAMERA_LIVE_PREPARE: U16 = 221u16
+const CMD_GIMBAL_CONTROL: U16 = 226u16
+const CMD_OPEN_TRACKING: U16 = 230u16
+const CMD_CLOSE_TRACKING: U16 = 231u16
+const CMD_OPEN_TRACKING_WITH_RECT: U16 = 237u16
+const CMD_CANCEL_TRACKING: U16 = 238u16
+const CMD_GET_PTZ_TRACK_STATE: U16 = 239u16
+const CMD_SWITCH_TRACK_TARGET: U16 = 243u16
+const CMD_SET_PRESET_COMPOSITION: U16 = 244u16
+const CMD_START_TRACK_AUTO_DETECT: U16 = 246u16
+const CMD_REQUEST_WAKEUP: U16 = 248u16
+const CMD_SWITCH_LIVE_STREAM: U16 = 250u16
+const CMD_REGISTER_DOWNLOAD_CLIENT: U16 = 285u16
+const CMD_GET_FILE_CONTENT: U16 = 290u16
+
+const RESPONSE_OK: U16 = 200u16
+
+// Camera-initiated notifications
+const NOTIF_BATTERY_UPDATE: U16 = 8195u16
+const NOTIF_BATTERY_LOW: U16 = 8196u16
+const NOTIF_STORAGE_UPDATE: U16 = 8198u16
+const NOTIF_STORAGE_FULL: U16 = 8199u16
+const NOTIF_CAPTURE_STATUS: U16 = 8208u16
+const NOTIF_CAM_TEMPERATURE: U16 = 8214u16
+const NOTIF_ENC_STORAGE_REMAIN: U16 = 8225u16
+const NOTIF_RECORD_STATUS: U16 = 8230u16
+const NOTIF_STREAM_INFO: U16 = 8234u16
+const NOTIF_AUTH_STATUS: U16 = 8302u16
+const NOTIF_STORAGE_LOCATION_CHANGE: U16 = 8305u16
+const NOTIF_TRACK_STATE_REPORT: U16 = 8315u16
+const NOTIF_PRESET_COMPOSITION: U16 = 8318u16
+const NOTIF_PHOTOGRAPHY_OPTIONS_CHANGED: U16 = 8334u16
+
+const MSG_REQUEST_FLAG: U32 = 0x80000000u32
+const MSG_ID_MASK: U32 = 0x3FFFFFFFu32
+
+// Media frame subtypes (UCD2 type 0x01)
+const MEDIA_SUBTYPE_VIDEO: U8 = 0x20u8
+const MEDIA_SUBTYPE_IMU: U8 = 0x30u8
+const MEDIA_SUBTYPE_SHUTTER: U8 = 0x40u8
+const MEDIA_SUBTYPE_DEEPTRACK: U8 = 0x85u8
+
+// Captured live-start protobuf body: {2:1, 4:48000, 7:43, 10:14, 12:1}
+fun lunaLiveStartBody(): Bytes =
+  b"\x10\x01\x20\x80\xf7\x02\x38\x2b\x50\x0e\x60\x01"
+
+// TCP 6666 greeting packet bytes (UCD2 stream frame)
+fun lunaGreetingFrame(): Bytes =
+  b"\x55\x43\x44\x32\x01\x0c\x05\x01\x00\x00\x00\x00\x11\x28\x34\xb2"
+
+// Build a type-4 Message frame body: 9-byte inner header + protobuf payload.
+fun lunaBuildMessageBody(code: U16, messageId: U32, protobuf: &Bytes, isRequest: Bool): Bytes {
+  var out = Bytes()
+  out.pushLe16(code)
+  out.push(0x02u8) // content type = protobuf
+  val id = if (isRequest) { messageId | MSG_REQUEST_FLAG } else { messageId & MSG_ID_MASK }
+  out.pushLe32(id)
+  out.push(0x00u8)
+  out.push(0x00u8)
+  out.append(protobuf)
+  out
+}
+
+data LunaMessage(
+  val ok: Bool,
+  val code: U16,
+  val rawMessageId: U32,
+  val payload: Bytes
+)
+
+fun LunaMessage.messageId(&this): U32 = this.rawMessageId & MSG_ID_MASK
+fun LunaMessage.isRequest(&this): Bool = (this.rawMessageId & MSG_REQUEST_FLAG) != 0u32
+fun LunaMessage.isOk(&this): Bool = this.ok && this.code == RESPONSE_OK
+
+fun lunaParseMessage(frame: &Ucd2Frame): LunaMessage {
+  if (frame.frameType != UCD2_TYPE_MESSAGE || frame.body.len < UCD2_INNER_HEADER_LEN) {
+    return LunaMessage(false, 0u16, 0u32, Bytes())
+  }
+  val code = frame.body.getLe16(0u64) ?: 0u16
+  val rawId = frame.body.getLe32(3u64) ?: 0u32
+  var payload = Bytes()
+  payload.append(frame.body.sub(UCD2_INNER_HEADER_LEN, frame.body.len - UCD2_INNER_HEADER_LEN))
+  LunaMessage(true, code, rawId, payload)
+}
+
+data LunaMediaPayload(
+  val ok: Bool,
+  val subtype: U8,
+  val timestampMs: U64,
+  val raw: Bytes
+)
+
+fun lunaBuildMediaBody(subtype: U8, timestampMs: U64, raw: &Bytes): Bytes {
+  var out = Bytes()
+  out.push(subtype)
+  out.pushLe64(timestampMs)
+  out.append(raw)
+  out
+}
+
+fun lunaParseMediaPayload(frame: &Ucd2Frame): LunaMediaPayload {
+  if (frame.frameType != UCD2_TYPE_MEDIA || frame.body.len < UCD2_INNER_HEADER_LEN) {
+    return LunaMediaPayload(false, 0u8, 0u64, Bytes())
+  }
+  val subtype = frame.body[0u64]
+  val ts = frame.body.getLe64(1u64) ?: 0u64
+  var payloadData = Bytes()
+  payloadData.append(frame.body.sub(UCD2_INNER_HEADER_LEN, frame.body.len - UCD2_INNER_HEADER_LEN))
+  LunaMediaPayload(true, subtype, ts, payloadData)
+}

@@ -1,0 +1,233 @@
+package luna.proto
+
+// Image settings page (cmd 9 SET_PHOTOGRAPHY_OPTIONS / cmd 10 GET_PHOTOGRAPHY_OPTIONS):
+// Exposure program, ISO, shutter, ISO ceiling, EV bias (sint32), Kelvin WB, Filter, FilterStrength,
+// ColorMode, Sharpness, AfMode, Metering.
+
+const EXP_AUTO: I32 = 0i32
+const EXP_ISO_PRIORITY: I32 = 1i32
+const EXP_SHUTTER_PRIORITY: I32 = 2i32
+const EXP_MANUAL: I32 = 3i32
+const EXP_AUTO_STILL_BANK: I32 = 5i32
+
+const OPT_SHARPNESS: U32 = 6u32
+const OPT_EXPOSURE_BIAS: U32 = 7u32
+const OPT_FILTER: U32 = 18u32
+const OPT_EXPOSURE: U32 = 21u32
+const OPT_ISO_TOP_LIMIT: U32 = 24u32
+const OPT_COLOR_MODE: U32 = 35u32
+const OPT_WHITE_BALANCE: U32 = 39u32
+const OPT_METERING: U32 = 46u32
+const OPT_AF_MODE: U32 = 93u32
+const OPT_IQ_3A_MODE: U32 = 100u32
+const OPT_FILTER_STRENGTH: U32 = 104u32
+
+const EXP_FIELD_PROGRAM: U32 = 1u32
+const EXP_FIELD_ISO: U32 = 2u32
+const EXP_FIELD_SHUTTER: U32 = 3u32
+
+data ImageSettings(
+  val ok: Bool,
+  val program: I32,
+  val iso: I32,
+  val shutterSeconds: F64,
+  val isoCeiling: I32,
+  val evTenths: I32,
+  val kelvin: I32,
+  val filter: I32,
+  val filterStrength: I32,
+  val colorMode: I32,
+  val sharpness: I32,
+  val afMode: I32,
+  val metering: I32
+)
+
+fun imageSettingsDefault(): ImageSettings =
+  ImageSettings(true, EXP_AUTO, 0i32, 0.0, 0i32, 0i32, 0i32, 0i32, 0i32, 1i32, 1i32, 3i32, 0i32)
+
+fun isAutoProgram(p: I32): Bool = p == EXP_AUTO || p == EXP_AUTO_STILL_BANK
+fun normalizeProgram(raw: I32): I32 = if (raw == EXP_AUTO_STILL_BANK) { EXP_AUTO } else { raw }
+fun mustOmitIsoCeiling(s: &ImageSettings): Bool = s.iso > 0i32
+
+fun imageSettingsSetBody(s: &ImageSettings, functionMode: U64, withIq3a: Bool): Bytes {
+  var exposure = Bytes()
+  if (!isAutoProgram(s.program)) {
+    protoWriteVarintField(exposure, EXP_FIELD_PROGRAM, s.program.truncU32().toU64())
+  }
+  if (s.iso > 0i32) {
+    protoWriteVarintField(exposure, EXP_FIELD_ISO, s.iso.truncU32().toU64())
+  }
+  if (s.shutterSeconds > 0.0) {
+    protoWriteDoubleField(exposure, EXP_FIELD_SHUTTER, s.shutterSeconds)
+  }
+
+  var inner = Bytes()
+  protoWriteBytesField(inner, OPT_EXPOSURE, exposure)
+  if (!mustOmitIsoCeiling(s)) {
+    protoWriteVarintField(inner, OPT_ISO_TOP_LIMIT, s.isoCeiling.truncU32().toU64())
+  }
+  protoWriteSignedField(inner, OPT_EXPOSURE_BIAS, s.evTenths)
+  protoWriteVarintField(inner, OPT_WHITE_BALANCE, s.kelvin.truncU32().toU64())
+  protoWriteVarintField(inner, OPT_FILTER, s.filter.truncU32().toU64())
+  protoWriteVarintField(inner, OPT_FILTER_STRENGTH, s.filterStrength.truncU32().toU64())
+  protoWriteVarintField(inner, OPT_SHARPNESS, s.sharpness.truncU32().toU64())
+  protoWriteVarintField(inner, OPT_METERING, s.metering.truncU32().toU64())
+  protoWriteVarintField(inner, OPT_AF_MODE, s.afMode.truncU32().toU64())
+  protoWriteVarintField(inner, OPT_COLOR_MODE, s.colorMode.truncU32().toU64())
+
+  var packed = Bytes()
+  protoWriteVarint(packed, OPT_EXPOSURE.toU64())
+  if (!mustOmitIsoCeiling(s)) { protoWriteVarint(packed, OPT_ISO_TOP_LIMIT.toU64()) }
+  protoWriteVarint(packed, OPT_EXPOSURE_BIAS.toU64())
+  protoWriteVarint(packed, OPT_WHITE_BALANCE.toU64())
+  protoWriteVarint(packed, OPT_FILTER.toU64())
+  protoWriteVarint(packed, OPT_FILTER_STRENGTH.toU64())
+  protoWriteVarint(packed, OPT_SHARPNESS.toU64())
+  protoWriteVarint(packed, OPT_METERING.toU64())
+  protoWriteVarint(packed, OPT_AF_MODE.toU64())
+  protoWriteVarint(packed, OPT_COLOR_MODE.toU64())
+  if (withIq3a) { protoWriteVarint(packed, OPT_IQ_3A_MODE.toU64()) }
+
+  var body = Bytes()
+  protoWriteBytesField(body, 1u32, packed)
+  protoWriteBytesField(body, 2u32, inner)
+  protoWriteVarintField(body, 3u32, functionMode)
+  body
+}
+
+fun imageSettingsAnswerBody(s: &ImageSettings): Bytes {
+  val full = imageSettingsSetBody(s, FUNCTION_MODE_VIDEO, false)
+  // Omit field 3 (functionMode) when answering GET
+  var body = Bytes()
+  val p1 = protoGetBytesField(full, 1u32)
+  val p2 = protoGetBytesField(full, 2u32)
+  if (p1 != null) { protoWriteBytesField(body, 1u32, p1) }
+  if (p2 != null) { protoWriteBytesField(body, 2u32, p2) }
+  body
+}
+
+fun imageSettingsGetBody(functionMode: U64): Bytes {
+  var o = Bytes()
+  protoWriteVarintField(o, 1u32, OPT_EXPOSURE.toU64())
+  protoWriteVarintField(o, 1u32, OPT_ISO_TOP_LIMIT.toU64())
+  protoWriteVarintField(o, 1u32, OPT_EXPOSURE_BIAS.toU64())
+  protoWriteVarintField(o, 1u32, OPT_WHITE_BALANCE.toU64())
+  protoWriteVarintField(o, 1u32, OPT_FILTER.toU64())
+  protoWriteVarintField(o, 1u32, OPT_FILTER_STRENGTH.toU64())
+  protoWriteVarintField(o, 1u32, OPT_SHARPNESS.toU64())
+  protoWriteVarintField(o, 1u32, OPT_METERING.toU64())
+  protoWriteVarintField(o, 1u32, OPT_AF_MODE.toU64())
+  protoWriteVarintField(o, 1u32, OPT_COLOR_MODE.toU64())
+  protoWriteVarintField(o, 2u32, functionMode)
+  o
+}
+
+private fun parseExposureSub(raw: &Bytes): (Bool, I32, I32, F64) {
+  var any = false
+  var prog = 0i32
+  var iso = 0i32
+  var shut = 0.0f64
+  var pos = 0u64
+  while (pos < raw.len) decreases (raw.len - pos) {
+    val tr = protoReadTag(raw, pos)
+    if (!tr.ok) { return (any, normalizeProgram(prog), iso, shut) }
+    pos = tr.next
+    if (tr.wire == WIRE_VARINT) {
+      val vr = protoReadVarint(raw, pos)
+      if (!vr.ok) { return (any, normalizeProgram(prog), iso, shut) }
+      if (tr.field == EXP_FIELD_PROGRAM) { prog = vr.value.truncI32(); any = true }
+      else if (tr.field == EXP_FIELD_ISO) {
+        iso = if (vr.value > 2147483647u64) { 0i32 } else { vr.value.truncI32() }
+        any = true
+      }
+      pos = vr.next
+    } else if (tr.wire == WIRE_FIXED64) {
+      val dr = protoReadDouble(raw, pos)
+      if (!dr.ok) { return (any, normalizeProgram(prog), iso, shut) }
+      if (tr.field == EXP_FIELD_SHUTTER) { shut = dr.value; any = true }
+      pos = dr.next
+    } else {
+      val nx = protoSkipValue(raw, pos, tr.wire)
+      if (nx == null || nx <= pos) { return (any, normalizeProgram(prog), iso, shut) }
+      pos = nx
+    }
+  }
+  (any, normalizeProgram(prog), iso, shut)
+}
+
+private fun imageSettingsParseOpts(opts: &Bytes, fallback: &ImageSettings): ImageSettings {
+  var prog = fallback.program
+  var iso = fallback.iso
+  var shut = fallback.shutterSeconds
+  var ceil = fallback.isoCeiling
+  var ev = fallback.evTenths
+  var kelv = fallback.kelvin
+  var filt = fallback.filter
+  var fstr = fallback.filterStrength
+  var col = fallback.colorMode
+  var sharp = fallback.sharpness
+  var af = fallback.afMode
+  var met = fallback.metering
+  var any = false
+
+  var pos = 0u64
+  while (pos < opts.len) decreases (opts.len - pos) {
+    val tr = protoReadTag(opts, pos)
+    if (!tr.ok) {
+      return ImageSettings(any, prog, iso, shut, ceil, ev, kelv, filt, fstr, col, sharp, af, met)
+    }
+    pos = tr.next
+    if (tr.wire == WIRE_VARINT) {
+      val vr = protoReadVarint(opts, pos)
+      if (!vr.ok) {
+        return ImageSettings(any, prog, iso, shut, ceil, ev, kelv, filt, fstr, col, sharp, af, met)
+      }
+      val v = vr.value
+      if (tr.field == OPT_ISO_TOP_LIMIT) {
+        ceil = if (v > 2147483647u64) { 0i32 } else { v.truncI32() }
+        any = true
+      } else if (tr.field == OPT_EXPOSURE_BIAS) {
+        ev = unZigZag32(v)
+        any = true
+      } else if (tr.field == OPT_WHITE_BALANCE) {
+        kelv = if (v > 2147483647u64) { 0i32 } else { v.truncI32() }
+        any = true
+      } else if (tr.field == OPT_FILTER) { filt = v.truncI32(); any = true }
+      else if (tr.field == OPT_FILTER_STRENGTH) { fstr = v.truncI32(); any = true }
+      else if (tr.field == OPT_SHARPNESS) { sharp = v.truncI32(); any = true }
+      else if (tr.field == OPT_METERING) { met = v.truncI32(); any = true }
+      else if (tr.field == OPT_AF_MODE) { af = v.truncI32(); any = true }
+      else if (tr.field == OPT_COLOR_MODE) { col = v.truncI32(); any = true }
+      pos = vr.next
+    } else if (tr.wire == WIRE_BYTES) {
+      val lr = protoReadVarint(opts, pos)
+      if (!lr.ok) {
+        return ImageSettings(any, prog, iso, shut, ceil, ev, kelv, filt, fstr, col, sharp, af, met)
+      }
+      pos = lr.next
+      if (pos > opts.len || opts.len - pos < lr.value) {
+        return ImageSettings(any, prog, iso, shut, ceil, ev, kelv, filt, fstr, col, sharp, af, met)
+      }
+      if (tr.field == OPT_EXPOSURE) {
+        var sub = Bytes()
+        sub.append(opts.sub(pos, lr.value))
+        val (eok, ep, ei, es) = parseExposureSub(sub)
+        if (eok) { prog = ep; iso = ei; shut = es; any = true }
+      }
+      pos = pos + lr.value
+    } else {
+      val nx = protoSkipValue(opts, pos, tr.wire)
+      if (nx == null || nx <= pos) {
+        return ImageSettings(any, prog, iso, shut, ceil, ev, kelv, filt, fstr, col, sharp, af, met)
+      }
+      pos = nx
+    }
+  }
+  ImageSettings(any, prog, iso, shut, ceil, ev, kelv, filt, fstr, col, sharp, af, met)
+}
+
+fun imageSettingsTryParse(payload: &Bytes, fallback: &ImageSettings): ImageSettings {
+  val opts = protoGetBytesField(payload, 2u32)
+  if (opts != null) { return imageSettingsParseOpts(opts, fallback) }
+  imageSettingsParseOpts(payload, fallback)
+}

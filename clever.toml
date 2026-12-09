@@ -1,0 +1,7 @@
+[workspace]
+members = [
+  "packages/luna-crypto",
+  "packages/luna-proto",
+  "packages/luna-platform",
+  "packages/luna-daemon"
+]

@@ -1,9 +1,0 @@
-<Project>
-  <!-- Spike: fehlender SDK-Header (mfvirtualcamera.h) aus dem offiziellen
-       Microsoft.Windows.SDK.CPP-Paket nachgereicht; SDK 19041 kennt ihn nicht. -->
-  <ItemDefinitionGroup>
-    <ClCompile>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)thirdparty\sdkinc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-    </ClCompile>
-  </ItemDefinitionGroup>
-</Project>

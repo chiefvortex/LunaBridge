@@ -1,0 +1,113 @@
+package luna.crypto
+
+fun failTest(err: &mut Out, msg: &Bytes) {
+  err.println(msg)
+  var zero = 0u64
+  val _ = 1u64 / zero
+}
+
+fun hexNibble(c: U8): U8 {
+  if (c >= 48u8 && c <= 57u8) { return c - 48u8 }
+  if (c >= 97u8 && c <= 102u8) { return c - 87u8 }
+  if (c >= 65u8 && c <= 70u8) { return c - 55u8 }
+  0u8
+}
+
+fun fromHex(hex: &Bytes): Bytes {
+  var out = Bytes()
+  var i = 0u64
+  while (i + 1u64 < hex.len) decreases (hex.len - i) {
+    val b = (hexNibble(hex[i]) << 4) | hexNibble(hex[i + 1u64])
+    out.push(b)
+    i = i + 2u64
+  }
+  out
+}
+
+fun eqBytes(a: &Bytes, b: &Bytes): Bool {
+  if (a.len != b.len) { return false }
+  for (i in 0u64 until a.len) {
+    if (a[i] != b[i]) { return false }
+  }
+  true
+}
+
+fun main(io: Io) {
+  // Exact vectors from upstream LunaBleTests.cs (CryptoVector, cross-checked against Node crypto)
+  val alicePrivB = fromHex(b"1111111111111111111111111111111111111111111111111111111111111111")
+  val expectedAlicePub = fromHex(b"040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794")
+  val bobPubB = fromHex(b"04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285")
+  val expectedShared = fromHex(b"ccfc261f58193c98ca4ad4a53bbac6f0ee29bc4d48438090446908622ca79af6")
+  val expectedKey = fromHex(b"20aa0a2efe9fe09abad42e9f79fdd595")
+  val nonceB = fromHex(b"0a0a0a0a0a0a0a0a0a0a0a0a")
+  val aad = fromHex(b"6c756e612d626c652d6161642d766563746f72")
+  val pt = fromHex(b"6c756e612d626c652d706c61696e746578742d766563746f72")
+  val expectedCt = fromHex(b"433f29698ee9fce90eebd143f8275b4bd4e617fb970c4ebf7d")
+  val expectedTag = fromHex(b"fbe74140c4a165b895f5ed9af1e70950")
+
+  var alicePriv: Array<Secret<U8>, 32> = [0u8; 32]
+  for (i in 0u64 until 32u64) { alicePriv[i] = alicePrivB[i] }
+
+  var alicePub: Array<U8, 65> = [0u8; 65]
+  if (!p256PublicKeyFromPrivate(alicePub, alicePriv)) {
+    failTest(io.err, b"FAIL: p256PublicKeyFromPrivate")
+  }
+  for (i in 0u64 until 65u64) {
+    if (alicePub[i] != expectedAlicePub[i]) {
+      failTest(io.err, b"FAIL: alicePub mismatch")
+    }
+  }
+
+  var bobPub: Array<U8, 65> = [0u8; 65]
+  for (i in 0u64 until 65u64) { bobPub[i] = bobPubB[i] }
+
+  var shared: Array<Secret<U8>, 32> = [0u8; 32]
+  if (!p256SharedSecret(shared, alicePriv, bobPub)) {
+    failTest(io.err, b"FAIL: p256SharedSecret")
+  }
+  for (i in 0u64 until 32u64) {
+    if (declassify(shared[i]) != expectedShared[i]) {
+      failTest(io.err, b"FAIL: shared secret mismatch")
+    }
+  }
+
+  var sessionKey: Array<Secret<U8>, 16> = [0u8; 16]
+  deriveLunaSessionKey(sessionKey, shared)
+  for (i in 0u64 until 16u64) {
+    if (declassify(sessionKey[i]) != expectedKey[i]) {
+      failTest(io.err, b"FAIL: session key mismatch")
+    }
+  }
+
+  var nonce: Array<U8, 12> = [0u8; 12]
+  for (i in 0u64 until 12u64) { nonce[i] = nonceB[i] }
+  var ct = Bytes.zeros(pt.len)
+  var tag: Array<U8, 16> = [0u8; 16]
+  lunaAesGcmEncrypt(ct, tag, sessionKey, nonce, aad, pt)
+
+  if (!eqBytes(ct, expectedCt)) {
+    failTest(io.err, b"FAIL: ciphertext mismatch")
+  }
+  for (i in 0u64 until 16u64) {
+    if (tag[i] != expectedTag[i]) {
+      failTest(io.err, b"FAIL: tag mismatch")
+    }
+  }
+
+  var dec = Bytes.zeros(ct.len)
+  if (!lunaAesGcmDecrypt(dec, tag, sessionKey, nonce, aad, ct)) {
+    failTest(io.err, b"FAIL: decrypt returned false")
+  }
+  if (!eqBytes(dec, pt)) {
+    failTest(io.err, b"FAIL: decrypted plaintext mismatch")
+  }
+
+  // Tamper check
+  tag[0] = tag[0] ^ 1u8
+  var bad = Bytes.zeros(ct.len)
+  if (lunaAesGcmDecrypt(bad, tag, sessionKey, nonce, aad, ct)) {
+    failTest(io.err, b"FAIL: tampered tag accepted")
+  }
+
+  io.out.println(b"PASS: Luna BLE Scheme-3 P-256 + HKDF + AES-128-GCM matches upstream Node/C# vectors bit-for-bit")
+}

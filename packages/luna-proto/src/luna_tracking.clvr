@@ -1,0 +1,228 @@
+package luna.proto
+
+// Deep tracking (cmd 208/230/231/237/238/239/243/244/246) & 9-anchor / free composition.
+
+const TRACK_STATE_UNKNOWN: U64 = 0u64
+const TRACK_STATE_START: U64 = 1u64
+const TRACK_STATE_ACTIVE: U64 = 2u64
+const TRACK_STATE_RECOVERING: U64 = 3u64
+const TRACK_STATE_END: U64 = 4u64
+const TRACK_STATE_DETECTING: U64 = 5u64
+
+const TRACK_END_UNKNOWN: U64 = 0u64
+const TRACK_END_ERROR: U64 = 1u64
+const TRACK_END_USER_CANCEL: U64 = 2u64
+const TRACK_END_LOST: U64 = 3u64
+const TRACK_END_FUNC_MODE_SWITCH: U64 = 4u64
+const TRACK_END_DETECT_TIMEOUT: U64 = 5u64
+
+const TRACK_TARGET_UNSPECIFIED: U64 = 0u64
+const TRACK_TARGET_SINGLE_PERSON: U64 = 1u64
+const TRACK_TARGET_MULTI_PERSON: U64 = 2u64
+
+// Measured Insta360 app composition coordinates (not 0.500!).
+const COMP_CENTER_X: F64 = 0.470
+const COMP_CENTER_Y: F64 = 0.447
+const COMP_SIDE_OFFSET_X: F64 = 0.203
+const COMP_SIDE_OFFSET_Y: F64 = 0.224
+const COMP_MARKER_W: F64 = 0.0591
+const COMP_MARKER_H: F64 = 0.1051
+const COMP_ANCHOR_TOLERANCE: F64 = 0.05
+
+// 9 anchors: 0=TopLeft, 1=Top, 2=TopRight, 3=Left, 4=Center, 5=Right, 6=BottomLeft, 7=Bottom, 8=BottomRight
+const ANCHOR_TOP_LEFT: U32 = 0u32
+const ANCHOR_TOP: U32 = 1u32
+const ANCHOR_TOP_RIGHT: U32 = 2u32
+const ANCHOR_LEFT: U32 = 3u32
+const ANCHOR_CENTER: U32 = 4u32
+const ANCHOR_RIGHT: U32 = 5u32
+const ANCHOR_BOTTOM_LEFT: U32 = 6u32
+const ANCHOR_BOTTOM: U32 = 7u32
+const ANCHOR_BOTTOM_RIGHT: U32 = 8u32
+
+data CompPoint(val x: F64, val y: F64)
+data TrackRect(val ok: Bool, val x: F32, val y: F32, val width: F32, val height: F32)
+data TrackData(val ok: Bool, val timestamp: U64, val state: U64, val result: U64, val rect: TrackRect, val candidates: U32)
+data TrackReport(val ok: Bool, val state: U64, val endReason: U64, val detectCountdown: U64, val detectCount: U64)
+
+fun TrackData.isTracking(&this): Bool =
+  this.ok && (this.state == TRACK_STATE_ACTIVE || this.state == TRACK_STATE_RECOVERING)
+
+fun TrackReport.isTracking(&this): Bool =
+  this.ok && (this.state == TRACK_STATE_ACTIVE || this.state == TRACK_STATE_RECOVERING)
+
+fun TrackRect.isEmpty(&this): Bool = !this.ok || this.width <= 0.0f32 || this.height <= 0.0f32
+
+fun compositionAnchorPoint(anchor: U32): CompPoint {
+  if (anchor == ANCHOR_TOP_LEFT) { return CompPoint(COMP_CENTER_X - COMP_SIDE_OFFSET_X, COMP_CENTER_Y - COMP_SIDE_OFFSET_Y) }
+  if (anchor == ANCHOR_TOP) { return CompPoint(COMP_CENTER_X, COMP_CENTER_Y - COMP_SIDE_OFFSET_Y) }
+  if (anchor == ANCHOR_TOP_RIGHT) { return CompPoint(COMP_CENTER_X + COMP_SIDE_OFFSET_X, COMP_CENTER_Y - COMP_SIDE_OFFSET_Y) }
+  if (anchor == ANCHOR_LEFT) { return CompPoint(COMP_CENTER_X - COMP_SIDE_OFFSET_X, COMP_CENTER_Y) }
+  if (anchor == ANCHOR_RIGHT) { return CompPoint(COMP_CENTER_X + COMP_SIDE_OFFSET_X, COMP_CENTER_Y) }
+  if (anchor == ANCHOR_BOTTOM_LEFT) { return CompPoint(COMP_CENTER_X - COMP_SIDE_OFFSET_X, COMP_CENTER_Y + COMP_SIDE_OFFSET_Y) }
+  if (anchor == ANCHOR_BOTTOM) { return CompPoint(COMP_CENTER_X, COMP_CENTER_Y + COMP_SIDE_OFFSET_Y) }
+  if (anchor == ANCHOR_BOTTOM_RIGHT) { return CompPoint(COMP_CENTER_X + COMP_SIDE_OFFSET_X, COMP_CENTER_Y + COMP_SIDE_OFFSET_Y) }
+  CompPoint(COMP_CENTER_X, COMP_CENTER_Y)
+}
+
+fun clampF64(v: F64, lo: F64, hi: F64): F64 {
+  if (v != v) { return lo }
+  if (v < lo) { return lo }
+  if (v > hi) { return hi }
+  v
+}
+
+// Compute wire TrackRect centered on (pointX, pointY) clamped inside [0, 1].
+fun compositionRect(pointX: F64, pointY: F64, width0: F64, height0: F64): TrackRect {
+  val w = clampF64(if (width0 != width0 || width0 <= 0.0) { COMP_MARKER_W } else { width0 }, 0.01, 1.0)
+  val h = clampF64(if (height0 != height0 || height0 <= 0.0) { COMP_MARKER_H } else { height0 }, 0.01, 1.0)
+  val x = clampF64(pointX - w / 2.0, 0.0, 1.0 - w)
+  val y = clampF64(pointY - h / 2.0, 0.0, 1.0 - h)
+  TrackRect(true, x.toF32(), y.toF32(), w.toF32(), h.toF32())
+}
+
+// Nearest anchor id (0..8), or 255 if none within COMP_ANCHOR_TOLERANCE.
+fun nearestCompositionAnchor(pointX: F64, pointY: F64): U32 {
+  var best = 255u32
+  var bestDist = 1000000.0f64
+  for (a in 0u32 until 9u32) {
+    val pt = compositionAnchorPoint(a)
+    val dx = pt.x - pointX
+    val dy = pt.y - pointY
+    val d = (dx * dx + dy * dy).sqrt()
+    if (d < bestDist) {
+      bestDist = d
+      best = a
+    }
+  }
+  if (bestDist <= COMP_ANCHOR_TOLERANCE) { best } else { 255u32 }
+}
+
+fun trackOpenBody(mode: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, mode)
+  out
+}
+
+fun trackOpenWithRectBody(x: F64, y: F64, w: F64, h: F64, timestampMs: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, timestampMs)
+  protoWriteFloatField(out, 2u32, x.toF32())
+  protoWriteFloatField(out, 3u32, y.toF32())
+  protoWriteFloatField(out, 4u32, w.toF32())
+  protoWriteFloatField(out, 5u32, h.toF32())
+  out
+}
+
+fun trackCompositionBody(x: F64, y: F64, w: F64, h: F64, timestampMs: U64): Bytes =
+  trackOpenWithRectBody(x, y, w, h, timestampMs)
+
+fun trackSwitchTargetBody(x: F64, y: F64, w: F64, h: F64): Bytes {
+  var out = Bytes()
+  protoWriteFloatField(out, 1u32, x.toF32())
+  protoWriteFloatField(out, 2u32, y.toF32())
+  protoWriteFloatField(out, 3u32, w.toF32())
+  protoWriteFloatField(out, 4u32, h.toF32())
+  out
+}
+
+fun trackParseRect(payload: &Bytes): TrackRect {
+  var x = 0.0f32
+  var y = 0.0f32
+  var w = 0.0f32
+  var h = 0.0f32
+  var any = false
+  var pos = 0u64
+  while (pos < payload.len) decreases (payload.len - pos) {
+    val tr = protoReadTag(payload, pos)
+    if (!tr.ok) { return TrackRect(any, x, y, w, h) }
+    pos = tr.next
+    if (tr.wire == WIRE_FIXED32) {
+      val fr = protoReadFloat(payload, pos)
+      if (!fr.ok) { return TrackRect(any, x, y, w, h) }
+      if (tr.field == 1u32) { x = fr.value; any = true }
+      else if (tr.field == 2u32) { y = fr.value; any = true }
+      else if (tr.field == 3u32) { w = fr.value; any = true }
+      else if (tr.field == 4u32) { h = fr.value; any = true }
+      pos = fr.next
+    } else {
+      val nx = protoSkipValue(payload, pos, tr.wire) ?: return TrackRect(any, x, y, w, h)
+      if (nx <= pos) { return TrackRect(any, x, y, w, h) }
+      pos = nx
+    }
+  }
+  TrackRect(any, x, y, w, h)
+}
+
+fun trackTryParseData(payload: &Bytes): TrackData {
+  val emptyRect = TrackRect(false, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+  if (payload.len == 0u64) { return TrackData(false, 0u64, 0u64, 0u64, emptyRect, 0u32) }
+  var ts = 0u64
+  var state = 0u64
+  var result = 0u64
+  var rect = emptyRect
+  var candidates = 0u32
+  var sawState = false
+  var pos = 0u64
+
+  while (pos < payload.len) decreases (payload.len - pos) {
+    val tr = protoReadTag(payload, pos)
+    if (!tr.ok) { return TrackData(sawState, ts, state, result, rect, candidates) }
+    pos = tr.next
+    if (tr.wire == WIRE_VARINT) {
+      val vr = protoReadVarint(payload, pos)
+      if (!vr.ok) { return TrackData(sawState, ts, state, result, rect, candidates) }
+      if (tr.field == 1u32) { ts = vr.value }
+      else if (tr.field == 2u32) { state = vr.value; sawState = true }
+      else if (tr.field == 3u32) { result = vr.value }
+      pos = vr.next
+    } else if (tr.wire == WIRE_BYTES) {
+      val lr = protoReadVarint(payload, pos)
+      if (!lr.ok) { return TrackData(sawState, ts, state, result, rect, candidates) }
+      pos = lr.next
+      if (pos > payload.len || payload.len - pos < lr.value) {
+        return TrackData(sawState, ts, state, result, rect, candidates)
+      }
+      if (tr.field == 4u32 && !rect.ok) {
+        var sub = Bytes()
+        sub.append(payload.sub(pos, lr.value))
+        rect = trackParseRect(sub)
+      } else if (tr.field == 5u32) {
+        candidates = candidates +% 1u32
+      }
+      pos = pos + lr.value
+    } else {
+      val nx = protoSkipValue(payload, pos, tr.wire) ?: return TrackData(sawState, ts, state, result, rect, candidates)
+      if (nx <= pos) { return TrackData(sawState, ts, state, result, rect, candidates) }
+      pos = nx
+    }
+  }
+  TrackData(sawState, ts, state, result, rect, candidates)
+}
+
+fun trackTryParseComposition(payload: &Bytes): TrackRect {
+  if (payload.len == 0u64) { return TrackRect(false, 0.0f32, 0.0f32, 0.0f32, 0.0f32) }
+  val inner = protoGetBytesField(payload, 1u32)
+  if (inner != null && inner.len > 0u64) {
+    val r = trackParseRect(inner)
+    if (r.ok) { return r }
+  }
+  trackParseRect(payload)
+}
+
+private fun parseReportInner(src: &Bytes): TrackReport {
+  val st = protoGetVarintField(src, 1u32) ?: return TrackReport(false, 0u64, 0u64, 0u64, 0u64)
+  val reason = protoGetVarintField(src, 2u32) ?: 0u64
+  val cd = protoGetVarintField(src, 3u32) ?: 0u64
+  val cnt = protoGetVarintField(src, 4u32) ?: 0u64
+  TrackReport(true, st, reason, cd, cnt)
+}
+
+fun trackTryParseReport(payload: &Bytes): TrackReport {
+  if (payload.len == 0u64) { return TrackReport(false, 0u64, 0u64, 0u64, 0u64) }
+  if (protoGetVarintField(payload, 1u32) == null) {
+    val inner = protoGetBytesField(payload, 1u32)
+    if (inner != null) { return parseReportInner(inner) }
+  }
+  parseReportInner(payload)
+}

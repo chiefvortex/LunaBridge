@@ -1,0 +1,6 @@
+[package]
+name = "luna.crypto"
+
+[[test]]
+name = "crypto_tests"
+entry = "tests/crypto_tests.clvr"

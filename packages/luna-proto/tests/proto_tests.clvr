@@ -1,0 +1,278 @@
+package luna.proto
+
+import luna.crypto.*
+import std.strings.{hexDecode, hexEncode}
+
+fun assertTrue(err: &mut Out, cond: Bool, msg: &Bytes) {
+  if (!cond) {
+    err.println(msg)
+    var zero = 0u64
+    val _ = 1u64 / zero
+  }
+}
+
+fun assertEqU64(err: &mut Out, actual: U64, expected: U64, msg: &Bytes) {
+  if (actual != expected) {
+    err.write(b"ASSERT EQ U64 FAILED: ")
+    err.println(msg)
+    err.write(b"  actual="); err.printU64(actual)
+    err.write(b"  expected="); err.printU64(expected)
+    var zero = 0u64
+    val _ = 1u64 / zero
+  }
+}
+
+fun readAllFixture(fs: &mut Fs, path: &Bytes): Bytes {
+  val sz = fs.size(path)
+  if (sz == fsFail || sz == 0u64) { return Bytes() }
+  val h = fs.open(path, 0u64)
+  if (h == 0u64) { return Bytes() }
+  var buf = Bytes.zeros(sz)
+  var got = 0u64
+  while (got < sz) decreases (sz - got) {
+    val n = fs.read(h, buf.sub(got, sz - got))
+    if (n == 0u64 || n == fsFail) { break }
+    got = got + n
+  }
+  fs.close(h)
+  buf.truncate(got)
+  buf
+}
+
+fun stripHexWs(raw: &Bytes): Bytes {
+  var out = Bytes()
+  var inComment = false
+  for (i in 0u64 until raw.len) {
+    val c = raw[i]
+    if (inComment) {
+      if (c == 10u8) { inComment = false }
+    } else if (c == 35u8) {
+      inComment = true
+    } else if (c != 32u8 && c != 10u8 && c != 13u8 && c != 9u8) {
+      out.push(c)
+    }
+  }
+  out
+}
+
+fun testUcd2(err: &mut Out) {
+  // 1. Real captured GetOptions frame checksum: 0x7C8E007C
+  val pkt = b"\x55\x43\x44\x32\x01\x0c\x04\x10\x0f\x00\x00\x00\x08\x00\x02\x01\x00\x00\x80\x00\x00\x08\x30\x08\x0f\x08\x0b"
+  assertEqU64(err, ucd2Checksum(pkt).toU64(), 0x7C8E007Cu64, b"ucd2 captured checksum")
+
+  // 2. Encode -> TryRead roundtrip
+  val body = lunaBuildMessageBody(CMD_GET_OPTIONS, 7u32, b"\x08\x24", true)
+  val frame = ucd2Encode(UCD2_TYPE_MESSAGE, 12u8, body)
+  val res = ucd2TryRead(frame, 0u64)
+  assertTrue(err, res.consumed == frame.len, b"ucd2TryRead consumed")
+  val msg = lunaParseMessage(res.frame)
+  assertTrue(err, msg.ok && msg.code == CMD_GET_OPTIONS && msg.messageId() == 7u32 && msg.isRequest(), b"lunaParseMessage")
+
+  // 3. StreamParser resync over leading garbage + split chunks
+  var parser = ucd2ParserNew()
+  var stream = Bytes()
+  stream.append(b"\xde\xad\xbe\xef")
+  stream.append(frame)
+  stream.append(ucd2Encode(UCD2_TYPE_STREAM, 1u8, Bytes()))
+  val half = stream.len / 2u64
+  var c1 = Bytes(); c1.append(stream.sub(0u64, half))
+  var c2 = Bytes(); c2.append(stream.sub(half, stream.len - half))
+  val f1 = parser.feed(c1)
+  val f2 = parser.feed(c2)
+  assertEqU64(err, f1.len +% f2.len, 2u64, b"stream parser split frames")
+  assertEqU64(err, parser.droppedBytes, 4u64, b"stream parser dropped garbage bytes")
+}
+
+fun testProtoAndProtocol(err: &mut Out) {
+  assertEqU64(err, zigzag32(0i32), 0u64, b"zigzag 0")
+  assertEqU64(err, zigzag32(-1i32), 1u64, b"zigzag -1")
+  assertEqU64(err, zigzag32(3i32), 6u64, b"zigzag 3")
+  assertTrue(err, unZigZag32(6u64) == 3i32 && unZigZag32(7u64) == -4i32, b"unZigZag32")
+
+  // Gimbal SetAngle & ParseAngle
+  val ga = gimbalSetAngleBody(0.0f32, -12.5f32, 30.0f32)
+  assertEqU64(err, protoGetVarintField(ga, 1u32) ?: 0u64, GIMBAL_ACTION_SET_ANGLE, b"gimbal set angle action")
+  var resp = Bytes()
+  protoWriteVarintField(resp, 1u32, 1u64)
+  protoWriteFloatField(resp, 2u32, 0.25f32)
+  protoWriteFloatField(resp, 3u32, -10.5f32)
+  protoWriteFloatField(resp, 4u32, 30.0f32)
+  val parsedA = gimbalTryParseAngle(resp)
+  assertTrue(err, parsedA.ok && parsedA.grf == 1i32 && parsedA.yaw > 29.9f32 && parsedA.pitch < -10.4f32, b"gimbal parse angle")
+  assertTrue(err, gimbalStickUnitsFor(0.0) == 0i32 && gimbalStickUnitsFor(2.05) >= 29i32 && gimbalStickUnitsFor(-99.0) == -99i32, b"stickUnitsFor")
+
+  // Zoom wide + tele
+  assertTrue(err, toCameraZoom(22.5, true) > 14.99 && toCameraZoom(22.5, true) <= 15.0, b"tele 22.5 -> camera 15.0")
+  assertTrue(err, toDisplayZoom(15.0, true) > 22.49, b"camera 15.0 -> tele 22.5")
+  val zb = setZoomBody(6.0, FUNCTION_MODE_VIDEO)
+  val zr = tryParseZoomScale(zb)
+  assertTrue(err, zr.ok && zr.zoom > 5.99 && zr.zoom < 6.01, b"zoom roundtrip")
+
+  // ImageSettings roundtrip including EV zigzag & Auto program 5 normalization
+  var img = imageSettingsDefault()
+  img = img.copy(program = EXP_ISO_PRIORITY, iso = 400i32, evTenths = -7i32, kelvin = 5600i32, filter = 15i32)
+  val sb = imageSettingsSetBody(img, FUNCTION_MODE_VIDEO, true)
+  val parsedImg = imageSettingsTryParse(sb, imageSettingsDefault())
+  assertTrue(err, parsedImg.ok && parsedImg.program == EXP_ISO_PRIORITY && parsedImg.iso == 400i32 &&
+    parsedImg.evTenths == -7i32 && parsedImg.kelvin == 5600i32 && parsedImg.filter == 15i32, b"image settings roundtrip")
+  assertTrue(err, normalizeProgram(EXP_AUTO_STILL_BANK) == EXP_AUTO, b"still bank auto normalization")
+
+  // Telemetry battery: measured 0A 04 08 00 10 63 -> level 99%
+  val bat = tryParseBattery(b"\x0a\x04\x08\x00\x10\x63")
+  assertTrue(err, bat.ok && bat.percent == 99i32 && !bat.onAdapter, b"battery 99% fixture")
+
+  // Capture stopped file
+  var stopResp = Bytes()
+  var innerUri = Bytes()
+  protoWriteBytesField(innerUri, 1u32, b"/DCIM/Camera01/VID_20261204_102600_029.mp4")
+  protoWriteBytesField(stopResp, 1u32, innerUri)
+  val stopped = tryParseStoppedFile(stopResp)
+  assertTrue(err, stopped != null, b"stopped file parsed")
+}
+
+fun testTrackingPatrolBle(err: &mut Out) {
+  val c = compositionAnchorPoint(ANCHOR_CENTER)
+  assertTrue(err, c.x > 0.46 && c.x < 0.48 && c.y > 0.44 && c.y < 0.46, b"center anchor 0.470/0.447")
+  val r = compositionRect(0.470, 0.447, COMP_MARKER_W, COMP_MARKER_H)
+  assertTrue(err, r.ok && r.x > 0.43f32 && r.y > 0.39f32, b"compositionRect")
+  assertEqU64(err, nearestCompositionAnchor(0.267, 0.447).toU64(), ANCHOR_LEFT.toU64(), b"nearest left anchor")
+
+  // 0x85 TrackData parse
+  var rectB = Bytes()
+  protoWriteFloatField(rectB, 1u32, 0.4f32)
+  protoWriteFloatField(rectB, 2u32, 0.2f32)
+  protoWriteFloatField(rectB, 3u32, 0.1f32)
+  protoWriteFloatField(rectB, 4u32, 0.3f32)
+  var tdB = Bytes()
+  protoWriteVarintField(tdB, 1u32, 12345u64)
+  protoWriteVarintField(tdB, 2u32, TRACK_STATE_ACTIVE)
+  protoWriteBytesField(tdB, 4u32, rectB)
+  val td = trackTryParseData(tdB)
+  assertTrue(err, td.ok && td.isTracking() && td.rect.ok && td.rect.x > 0.39f32, b"track data parse")
+
+  // PatrolRunner
+  val p1 = PtzPreset(true, "A", 0.0, 0.0, 0.0, false, 1.0, false)
+  val p2 = PtzPreset(true, "B", 30.0, 0.0, 0.0, false, 1.0, false)
+  var runner = patrolRunnerNew(p1, p2, PatrolSettings(1u32, 2u32, 10.0, 1.0, 0.5))
+  val s1 = runner.advance(0.5)
+  assertTrue(err, s1.yaw > 0.0 && s1.yawRate > 0.0, b"patrol advances")
+  var reached = false
+  for (_i in 0u32 until 20u32) {
+    val st = runner.advance(0.5)
+    if (st.reachedEnd) { reached = true }
+  }
+  assertTrue(err, reached, b"patrol reaches endpoint")
+
+  // BLE codec + encrypted 0x2b roundtrip with luna.crypto
+  var optIds = Buf<U32>()
+  optIds.push(BLE_OPT_WIFI_INFO); optIds.push(BLE_OPT_WIFI_CHANNEL_LIST); optIds.push(BLE_OPT_WIFI_STATUS)
+  val gopt = bleBuildGetOptionsRequest(optIds)
+  assertTrue(err, hexEncode(gopt) == "08240825082b", b"ble GetOptions reference bytes")
+
+  val key: Array<Secret<U8>, 16> = [1u8; 16]
+  val nonce: Array<U8, 12> = [2u8; 12]
+  val pt = b"hello-luna"
+  val aad = bleEncryptedAad(0x21u8, pt.len)
+  var ct = Bytes.zeros(pt.len)
+  var tag: Array<U8, 16> = [0u8; 16]
+  lunaAesGcmEncrypt(ct, tag, key, nonce, aad, pt)
+  val encFrame = bleBuildEncryptedMessageFrame(ct, nonce, tag, 0x21u8)
+  val parsedEnc = bleTryParseEncryptedFrame(encFrame)
+  assertTrue(err, parsedEnc.ok && parsedEnc.sequence == 0x21u8, b"ble encrypted frame parse")
+  var dec = Bytes.zeros(parsedEnc.ciphertext.len)
+  assertTrue(err, lunaAesGcmDecrypt(dec, parsedEnc.tag, key, parsedEnc.nonce, parsedEnc.aad, parsedEnc.ciphertext), b"ble decrypt")
+  assertTrue(err, hexEncode(dec) == hexEncode(pt), b"ble decrypted plaintext")
+
+  // BleCandidateList
+  var cl = bleCandidatesNew()
+  cl.add("AA:BB", "Luna A", -70i32)
+  cl.add("CC:DD", "Luna B", -45i32)
+  val best1 = cl.strongest()
+  assertTrue(err, best1 != null && best1.address == "CC:DD", b"strongest BLE candidate")
+  cl.skip("CC:DD", "Luna B")
+  val best2 = cl.strongest()
+  assertTrue(err, best2 != null && best2.address == "AA:BB", b"BLE skip falls back to next")
+}
+
+fun failIf(cond: Bool, msg: &Bytes): Bytes? {
+  if (!cond) {
+    var b = Bytes()
+    b.append(msg)
+    return b
+  }
+  null
+}
+
+fun testFixturesAndVideo(fs: &mut Fs): Bytes? {
+  // 1. Real HEVC fixture: tests/fixtures/preview.hevc (run from repo root or package dir)
+  var hevc = readAllFixture(fs, b"tests/fixtures/preview.hevc")
+  if (hevc.len == 0u64) { hevc = readAllFixture(fs, b"../../tests/fixtures/preview.hevc") }
+  val e1 = failIf(hevc.len > 1000u64, b"preview.hevc fixture loaded")
+  if (e1 != null) { return e1 }
+  val aus = splitAccessUnits(hevc)
+  val e2 = failIf(aus.len >= 5u64, b"splitAccessUnits produced >= 5 AUs from preview.hevc")
+  if (e2 != null) { return e2 }
+  val e3 = failIf(isRandomAccessPoint(aus[0u64]), b"first AU of preview.hevc is RAP")
+  if (e3 != null) { return e3 }
+
+  // ReplayBuffer stores AUs and cuts starting at RAP
+  var rb = replayBufferNew(15u64, 32u64)
+  for (i in 0u64 until aus.len) {
+    rb.add(aus[i], (i +% 1u64) *% 40u64)
+  }
+  val clip = rb.takeClip(0u64)
+  val e4 = failIf(clip.startsAtKeyFrame && clip.elementaryStream.len > 0u64, b"ReplayBuffer takeClip")
+  if (e4 != null) { return e4 }
+
+  // 2. Real camera file list fixture: tests/fixtures/get-file-list-real.hex
+  var flHexRaw = readAllFixture(fs, b"tests/fixtures/get-file-list-real.hex")
+  if (flHexRaw.len == 0u64) { flHexRaw = readAllFixture(fs, b"../../tests/fixtures/get-file-list-real.hex") }
+  val e5 = failIf(flHexRaw.len > 100u64, b"get-file-list-real.hex loaded")
+  if (e5 != null) { return e5 }
+  val cleanHex = stripHexWs(flHexRaw)
+  val hexRes = hexDecode(cleanHex)
+  when (hexRes) {
+    is Ok -> {
+      val rawPayload = hexRes.value.share()
+      val fl = tryParseFileList(rawPayload)
+      val e8 = failIf(fl.ok && fl.entries.len == 78u64 && fl.totalCount == 78u32, b"tryParseFileList parsed 78 real camera entries")
+      if (e8 != null) { return e8 }
+      val grouped = groupClipEntries(fl.entries)
+      val e9 = failIf(grouped.len == 39u64, b"groupClipEntries grouped 39 real recordings")
+      if (e9 != null) { return e9 }
+    }
+    is Err -> { return failIf(false, b"hexDecode get-file-list-real.hex") }
+  }
+
+  // 3. ParkedFrameDetector + ImageTransform + PngWriter
+  var det = parkedDetectorDefault()
+  val flat = Bytes.zeros(64u64 *% 64u64 *% 3u64 / 2u64)
+  var trig = false
+  for (_i in 0u32 until 50u32) {
+    if (det.feed(flat, 64u32, 64u32, 64u32)) { trig = true }
+  }
+  val e10 = failIf(trig && det.triggerCount == 1u32, b"ParkedFrameDetector triggers at 50 flat frames")
+  if (e10 != null) { return e10 }
+
+  val tf = ImageTransform(true, true)
+  val e11 = failIf(tf.filterDesc() == "vflip" && tf.yawSign() == -1i32 && tf.pitchSign() == -1i32, b"ImageTransform flip+mirror")
+  if (e11 != null) { return e11 }
+  var opts = videoPipelineDefault()
+  opts = opts.copy(upscale = UpscaleBackend.UpscaleCpu, sharpen = SharpenMode.SharpenCas, denoise = DenoiseMode.DenoiseHqdn3d)
+  val vf = opts.buildVfChain()
+  val e12 = failIf(vf.contains("lanczos") && vf.contains("cas=strength=") && vf.contains("hqdn3d"), b"buildVfChain")
+  if (e12 != null) { return e12 }
+
+  val rgb = nv12ToRgb24(flat, 16u32, 16u32, 16u32)
+  val png = pngEncodeRgb24(16u32, 16u32, rgb)
+  failIf(png.len > 64u64 && png[0u64] == 0x89u8 && png[1u64] == 0x50u8, b"pngEncodeRgb24 valid signature")
+}
+
+fun main(io: Io) {
+  testUcd2(io.err)
+  testProtoAndProtocol(io.err)
+  testTrackingPatrolBle(io.err)
+  val ferr = testFixturesAndVideo(io.fs)
+  if (ferr != null) { assertTrue(io.err, false, ferr) }
+  io.out.println(b"PASS: all luna.proto tests & real camera fixtures verified")
+}

@@ -1,0 +1,221 @@
+package luna.proto
+
+// Minimal protobuf wire codec (wire types 0=varint, 1=fixed64, 2=length-delimited, 5=fixed32).
+// Mirrors LunaBridge.Core.Protocol.ProtoVarint & LunaProto.
+
+const WIRE_VARINT: U8 = 0u8
+const WIRE_FIXED64: U8 = 1u8
+const WIRE_BYTES: U8 = 2u8
+const WIRE_FIXED32: U8 = 5u8
+
+fun zigzag32(v: I32): U64 = ((v << 1) ^ (v >> 31)).truncU32().toU64()
+
+fun unZigZag32(raw: U64): I32 {
+  val u = raw.truncU32()
+  val s = (u >> 1).truncI32()
+  val mask = 0i32 -% (u & 1u32).truncI32()
+  s ^ mask
+}
+
+fun protoWriteVarint(out: &mut Buf<U8>, v0: U64) {
+  var v = v0
+  var done = false
+  for (_step in 0u32 until 10u32) {
+    if (!done) {
+      if (v >= 0x80u64) {
+        out.push(((v & 0x7Fu64) | 0x80u64).truncU8())
+        v = v >> 7
+      } else {
+        out.push(v.truncU8())
+        done = true
+      }
+    }
+  }
+}
+
+fun protoMakeTag(field: U32, wireType: U8): U64 =
+  (field.toU64() << 3) | (wireType & 7u8).toU64()
+
+fun protoWriteTag(out: &mut Buf<U8>, field: U32, wireType: U8) {
+  protoWriteVarint(out, protoMakeTag(field, wireType))
+}
+
+fun protoWriteVarintField(out: &mut Buf<U8>, field: U32, value: U64) {
+  protoWriteTag(out, field, WIRE_VARINT)
+  protoWriteVarint(out, value)
+}
+
+fun protoWriteSignedField(out: &mut Buf<U8>, field: U32, value: I32) {
+  protoWriteTag(out, field, WIRE_VARINT)
+  protoWriteVarint(out, zigzag32(value))
+}
+
+fun protoWriteFloatField(out: &mut Buf<U8>, field: U32, value: F32) {
+  protoWriteTag(out, field, WIRE_FIXED32)
+  out.pushLe32(value.toBits())
+}
+
+fun protoWriteDoubleField(out: &mut Buf<U8>, field: U32, value: F64) {
+  protoWriteTag(out, field, WIRE_FIXED64)
+  out.pushLe64(value.toBits())
+}
+
+fun protoWriteBytesField(out: &mut Buf<U8>, field: U32, payload: &Bytes) {
+  protoWriteTag(out, field, WIRE_BYTES)
+  protoWriteVarint(out, payload.len)
+  out.append(payload)
+}
+
+data ProtoVarintRead(val ok: Bool, val value: U64, val next: U64)
+
+fun protoReadVarint(raw: &Bytes, off: U64): ProtoVarintRead {
+  var value = 0u64
+  var shift = 0u64
+  var pos = off
+  while (pos < raw.len && shift <= 63u64) decreases (raw.len - pos) {
+    val b = raw[pos]
+    pos = pos + 1u64
+    if (shift == 63u64 && (b & 0x7Eu8) != 0u8) {
+      return ProtoVarintRead(false, 0u64, off)
+    }
+    value = value | ((b & 0x7Fu8).toU64() << shift)
+    if ((b & 0x80u8) == 0u8) {
+      return ProtoVarintRead(true, value, pos)
+    }
+    shift = shift + 7u64
+  }
+  ProtoVarintRead(false, 0u64, off)
+}
+
+data ProtoTagRead(val ok: Bool, val field: U32, val wire: U8, val next: U64)
+
+fun protoReadTag(raw: &Bytes, off: U64): ProtoTagRead {
+  val r = protoReadVarint(raw, off)
+  if (!r.ok) { return ProtoTagRead(false, 0u32, 0u8, off) }
+  ProtoTagRead(true, (r.value >> 3).truncU32(), (r.value & 7u64).truncU8(), r.next)
+}
+
+data ProtoFloatRead(val ok: Bool, val value: F32, val next: U64)
+data ProtoDoubleRead(val ok: Bool, val value: F64, val next: U64)
+
+fun protoReadFloat(raw: &Bytes, off: U64): ProtoFloatRead {
+  val bits = raw.getLe32(off) ?: return ProtoFloatRead(false, 0.0f32, off)
+  ProtoFloatRead(true, F32.fromBits(bits), off +% 4u64)
+}
+
+fun protoReadDouble(raw: &Bytes, off: U64): ProtoDoubleRead {
+  val bits = raw.getLe64(off) ?: return ProtoDoubleRead(false, 0.0, off)
+  ProtoDoubleRead(true, F64.fromBits(bits), off +% 8u64)
+}
+
+// Skip one value of wire type `wire` starting at `off`; returns next offset or null.
+fun protoSkipValue(raw: &Bytes, off: U64, wire: U8): U64? {
+  if (wire == WIRE_VARINT) {
+    val r = protoReadVarint(raw, off)
+    if (!r.ok) { return null }
+    return r.next
+  }
+  if (wire == WIRE_FIXED64) {
+    if (off > raw.len || raw.len - off < 8u64) { return null }
+    return off + 8u64
+  }
+  if (wire == WIRE_BYTES) {
+    val r = protoReadVarint(raw, off)
+    if (!r.ok) { return null }
+    if (r.next > raw.len || raw.len - r.next < r.value) { return null }
+    return r.next + r.value
+  }
+  if (wire == WIRE_FIXED32) {
+    if (off > raw.len || raw.len - off < 4u64) { return null }
+    return off + 4u64
+  }
+  null
+}
+
+// Read the first length-delimited payload for `wantedField`, or null.
+fun protoGetBytesField(raw: &Bytes, wantedField: U32): Bytes? {
+  var pos = 0u64
+  while (pos < raw.len) decreases (raw.len - pos) {
+    val tr = protoReadTag(raw, pos)
+    if (!tr.ok) { return null }
+    pos = tr.next
+    if (tr.wire == WIRE_BYTES) {
+      val lr = protoReadVarint(raw, pos)
+      if (!lr.ok) { return null }
+      pos = lr.next
+      if (pos > raw.len || raw.len - pos < lr.value) { return null }
+      if (tr.field == wantedField) {
+        var out = Bytes()
+        out.append(raw.sub(pos, lr.value))
+        return out
+      }
+      pos = pos + lr.value
+    } else {
+      val nx = protoSkipValue(raw, pos, tr.wire) ?: return null
+      if (nx <= pos) { return null }
+      pos = nx
+    }
+  }
+  null
+}
+
+// Read all length-delimited payloads for `wantedField`.
+fun protoGetAllBytesField(raw: &Bytes, wantedField: U32): Buf<Bytes> {
+  var out = Buf<Bytes>()
+  var pos = 0u64
+  while (pos < raw.len) decreases (raw.len - pos) {
+    val tr = protoReadTag(raw, pos)
+    if (!tr.ok) { return out }
+    pos = tr.next
+    if (tr.wire == WIRE_BYTES) {
+      val lr = protoReadVarint(raw, pos)
+      if (!lr.ok) { return out }
+      pos = lr.next
+      if (pos > raw.len || raw.len - pos < lr.value) { return out }
+      if (tr.field == wantedField) {
+        var item = Bytes()
+        item.append(raw.sub(pos, lr.value))
+        out.push(item)
+      }
+      pos = pos + lr.value
+    } else {
+      val nx = protoSkipValue(raw, pos, tr.wire) ?: return out
+      if (nx <= pos) { return out }
+      pos = nx
+    }
+  }
+  out
+}
+
+// Read the first varint value for `wantedField`, or null.
+fun protoGetVarintField(raw: &Bytes, wantedField: U32): U64? {
+  var pos = 0u64
+  while (pos < raw.len) decreases (raw.len - pos) {
+    val tr = protoReadTag(raw, pos)
+    if (!tr.ok) { return null }
+    pos = tr.next
+    if (tr.wire == WIRE_VARINT) {
+      val vr = protoReadVarint(raw, pos)
+      if (!vr.ok) { return null }
+      if (tr.field == wantedField) { return vr.value }
+      pos = vr.next
+    } else {
+      val nx = protoSkipValue(raw, pos, tr.wire) ?: return null
+      if (nx <= pos) { return null }
+      pos = nx
+    }
+  }
+  null
+}
+
+// ---- Formal laws -------------------------------------------------------------------------
+
+law zigzag32_roundtrip(v: I32): unZigZag32(zigzag32(v)) == v
+  proof by bv
+
+law proto_tag_roundtrip(field: U32, wire: U8):
+  field >= 536870912u32 || wire >= 8u8 || (
+    (protoMakeTag(field, wire) >> 3).truncU32() == field &&
+    (protoMakeTag(field, wire) & 7u64).truncU8() == wire
+  )
+  proof by bv
