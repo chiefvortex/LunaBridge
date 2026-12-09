@@ -415,13 +415,12 @@ struct StageWindowView: View {
 
     private var zoomPopover: some View {
         HStack(spacing: 10) {
-            Picker("Lens", selection: $store.isTele) {
+            Picker("Lens", selection: Binding(get: { store.isTele }, set: { store.setIsTele($0) })) {
                 Text("Wide").tag(false)
                 Text("Tele").tag(true)
             }
             .pickerStyle(.segmented)
             .frame(width: 104)
-            .onChange(of: store.isTele) { _, _ in store.applyZoom() }
 
             Slider(value: $store.zoomValue, in: 1.0...5.0, step: 0.1) { editing in
                 if editing { store.beginEditingControls() } else { store.applyZoom(); store.endEditingControls() }
@@ -507,13 +506,17 @@ struct StageWindowView: View {
     @ViewBuilder
     private var cameraSection: some View {
         Section("Focus") {
-            Picker("Autofocus", selection: $store.afMode) {
+            Picker("Autofocus", selection: Binding(get: { store.afMode }, set: { store.setAfMode($0) })) {
                 Text("AF-C").tag(3)
                 Text("Showcase").tag(6)
                 Text("AF-S").tag(1)
             }
             .pickerStyle(.segmented)
-            .onChange(of: store.afMode) { _, _ in store.applyImage() }
+            Picker("Metering", selection: Binding(get: { store.metering }, set: { store.setMetering($0) })) {
+                Text("Face").tag(1)
+                Text("Matrix").tag(0)
+            }
+            .pickerStyle(.segmented)
             Button("Snap Focus Now", systemImage: "viewfinder") { store.triggerRefocus(hard: false) }
             Button("Reset Camera 3A / Focus", systemImage: "arrow.trianglehead.2.clockwise") { store.triggerRefocus(hard: true) }
         }
@@ -533,16 +536,15 @@ struct StageWindowView: View {
                     }
                 }
             } else {
-                Picker("ISO", selection: $store.isoValue) {
+                Picker("ISO", selection: Binding(get: { store.isoValue }, set: { store.setIsoValue($0) })) {
                     ForEach([100, 200, 400, 800, 1600, 3200], id: \.self) { Text("ISO \($0)").tag($0) }
-                }.onChange(of: store.isoValue) { _, _ in store.applyImage() }
-                Picker("Shutter", selection: $store.shutterDenom) {
+                }
+                Picker("Shutter", selection: Binding(get: { store.shutterDenom }, set: { store.setShutterDenom($0) })) {
                     ForEach([30, 50, 60, 100, 120, 250, 500], id: \.self) { Text("1/\($0)s").tag($0) }
-                }.onChange(of: store.shutterDenom) { _, _ in store.applyImage() }
+                }
             }
 
-            Toggle("Auto White Balance", isOn: $store.wbAuto)
-                .onChange(of: store.wbAuto) { _, _ in store.applyImage() }
+            Toggle("Auto White Balance", isOn: Binding(get: { store.wbAuto }, set: { store.setWbAuto($0) }))
             if !store.wbAuto {
                 LabeledContent("Kelvin (\(Int(store.wbKelvin))K)") {
                     Slider(value: $store.wbKelvin, in: 2500...7500, step: 100) { e in
@@ -552,21 +554,19 @@ struct StageWindowView: View {
             }
         }
         Section("In-Camera Picture") {
-            Picker("Profile", selection: $store.cameraColorMode) {
+            Picker("Profile", selection: Binding(get: { store.cameraColorMode }, set: { store.setCameraColorMode($0) })) {
                 Text("Standard").tag(1)
                 Text("I-Log").tag(2)
                 Text("Dolby").tag(5)
             }
             .pickerStyle(.segmented)
-            .onChange(of: store.cameraColorMode) { _, _ in store.applyImage() }
 
-            Picker("Sharpness", selection: $store.cameraSharpness) {
+            Picker("Sharpness", selection: Binding(get: { store.cameraSharpness }, set: { store.setCameraSharpness($0) })) {
                 Text("Low").tag(0)
                 Text("Med").tag(1)
                 Text("High").tag(2)
             }
             .pickerStyle(.segmented)
-            .onChange(of: store.cameraSharpness) { _, _ in store.applyImage() }
         }
     }
 

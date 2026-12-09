@@ -117,6 +117,15 @@ fun testProtoAndProtocol(err: &mut Out) {
     parsedImg.evTenths == -7i32 && parsedImg.kelvin == 5600i32 && parsedImg.filter == 15i32, b"image settings roundtrip")
   assertTrue(err, normalizeProgram(EXP_AUTO_STILL_BANK) == EXP_AUTO, b"still bank auto normalization")
 
+  // Targeted AF + Metering body & strict wrapped parser
+  val afb = afAndMeteringSetBody(6i32, 1i32, FUNCTION_MODE_VIDEO)
+  val parsedAf = imageSettingsTryParseWrapped(afb, imageSettingsDefault())
+  assertTrue(err, parsedAf.ok && parsedAf.afMode == 6i32 && parsedAf.metering == 1i32, b"afAndMeteringSetBody roundtrip")
+  var nonOpts = Bytes()
+  protoWriteVarintField(nonOpts, 93u32, 7u64)
+  val rejectedBare = imageSettingsTryParseWrapped(nonOpts, imageSettingsDefault())
+  assertTrue(err, !rejectedBare.ok && rejectedBare.afMode == 3i32, b"wrapped parser rejects bare payload")
+
   // Telemetry battery: measured 0A 04 08 00 10 63 -> level 99%
   val bat = tryParseBattery(b"\x0a\x04\x08\x00\x10\x63")
   assertTrue(err, bat.ok && bat.percent == 99i32 && !bat.onAdapter, b"battery 99% fixture")

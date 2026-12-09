@@ -51,6 +51,10 @@ fun main(io: Io) {
   val refocusResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/refocus", "", b"{\"restartLive\":false}"))
   assertTrue(err, refocusResp.statusCode == 200u32 && eng.link.image.afMode == 3i32 && eng.link.image.metering == 1i32, b"/api/refocus failed")
 
+  val afResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/af", "", b"{\"afMode\":6,\"metering\":0}"))
+  assertTrue(err, afResp.statusCode == 200u32 && eng.link.image.afMode == 6i32 && eng.link.image.metering == 0i32, b"/api/af failed")
+  assertTrue(err, eng.link.image.iso == 400i32 && eng.link.image.colorMode == 2i32, b"/api/af clobbered unrelated image fields")
+
   val replayResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
   assertTrue(err, replayResp.statusCode == 200u32, b"/api/replay/save failed")
 

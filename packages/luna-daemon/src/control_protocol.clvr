@@ -144,6 +144,7 @@ fun parseQuerySince(query: &String): U64 {
 data GimbalCmdInput(val action: String, val roll: F64, val pitch: F64, val yaw: F64, val upDownDegSec: F64, val leftRightDegSec: F64)
 data ZoomCmdInput(val zoom: F64, val isTele: Bool)
 data TrackCmdInput(val enabled: Bool, val hasClick: Bool, val clickX: F64, val clickY: F64, val hasAnchor: Bool, val anchor: U32)
+data AfCmdInput(val afMode: I32, val metering: I32)
 
 fun parseGimbalJson(body: &Bytes): GimbalCmdInput {
   val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
@@ -235,6 +236,21 @@ fun parseRecordActiveJson(body: &Bytes): Bool {
 fun parseRefocusRestartJson(body: &Bytes): Bool {
   val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
   when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "restartLive", false) }
+}
+
+fun parseAfJson(body: &Bytes, fallbackAf: I32, fallbackMet: I32): AfCmdInput {
+  val defAf = if (isValidAfMode(fallbackAf)) { fallbackAf } else { 3i32 }
+  val defMet = if (isValidMetering(fallbackMet)) { fallbackMet } else { 1i32 }
+  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
+  when (pr) {
+    is Err -> AfCmdInput(defAf, defMet)
+    is Ok -> {
+      val v = pr.value.share()
+      val rawAf = jsonOptI32(v, "afMode", defAf)
+      val rawMet = jsonOptI32(v, "metering", defMet)
+      AfCmdInput(if (isValidAfMode(rawAf)) { rawAf } else { defAf }, if (isValidMetering(rawMet)) { rawMet } else { defMet })
+    }
+  }
 }
 
 fun parseReplaySecondsJson(body: &Bytes): U64 {

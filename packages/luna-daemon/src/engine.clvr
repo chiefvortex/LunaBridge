@@ -441,12 +441,28 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     return httpJsonOk(strToBytes(obj.stringify()))
   }
 
+  if (req.method == "POST" && req.path == "/api/af") {
+    val cur = this.link.image
+    val inp = parseAfJson(req.body, cur.afMode, cur.metering)
+    var link = this.link
+    val m = this.metrics
+    val nextImg = cur.copy(afMode = inp.afMode, metering = inp.metering)
+    val _i = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, afAndMeteringSetBody(inp.afMode, inp.metering, FUNCTION_MODE_VIDEO))
+    val _rb = link.requestImageSettings(seq)
+    this.setState(link.copy(image = nextImg), m)
+    var obj = jsonObject()
+    obj = obj.with("ok", jsonBool(true))
+    obj = obj.with("afMode", jsonNum(inp.afMode.toF64()))
+    obj = obj.with("metering", jsonNum(inp.metering.toF64()))
+    return httpJsonOk(strToBytes(obj.stringify()))
+  }
+
   if (req.method == "POST" && req.path == "/api/image") {
     val nextImg = parseImageJson(req.body, this.link.image)
     var link = this.link
     val m = this.metrics
     val _i = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, imageSettingsSetBody(nextImg, FUNCTION_MODE_VIDEO, true))
-    val _rb = link.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, imageSettingsGetBody(FUNCTION_MODE_VIDEO))
+    val _rb = link.requestImageSettings(seq)
     this.setState(link.copy(image = nextImg), m)
     return httpJsonOk(b"{\"ok\":true}")
   }
@@ -455,21 +471,27 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     val restartLive = parseRefocusRestartJson(req.body)
     var link = this.link
     val m = this.metrics
-    val nextImg = link.image.copy(afMode = 3i32, metering = 1i32)
-    val _i = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, imageSettingsSetBody(nextImg, FUNCTION_MODE_VIDEO, true))
-    val baseZoom = if (link.zoom >= 1.0) { link.zoom } else { 1.0 }
-    val nudgeZoom = if (baseZoom + 0.08 <= 15.0) { baseZoom + 0.08 } else { baseZoom - 0.08 }
-    val _z1 = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, setZoomBody(toCameraZoom(nudgeZoom, link.isTeleLens), FUNCTION_MODE_VIDEO))
-    val _sl1 = luna_sleep_ms(seq.next(), 120u64)
-    val _z2 = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, setZoomBody(toCameraZoom(baseZoom, link.isTeleLens), FUNCTION_MODE_VIDEO))
+    val wasTracking = link.tracking
+    val _a1 = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, afAndMeteringSetBody(1i32, 1i32, FUNCTION_MODE_VIDEO))
+    if (link.connected) { val _sl0 = luna_sleep_ms(seq.next(), 200u64) }
+    val _a2 = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, afAndMeteringSetBody(3i32, 1i32, FUNCTION_MODE_VIDEO))
     if (restartLive && link.connected) {
       val _s1 = link.sendCommand(seq, CMD_STOP_LIVE, Bytes())
-      val _sl2 = luna_sleep_ms(seq.next(), 250u64)
+      val _sl2 = luna_sleep_ms(seq.next(), 300u64)
       val _s2 = link.sendCommand(seq, CMD_START_LIVE, lunaLiveStartBody())
+      val _sl3 = luna_sleep_ms(seq.next(), 450u64)
       val _kf = link.sendCommand(seq, CMD_STREAM_IFRAME, Bytes())
+      val _a3 = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, afAndMeteringSetBody(3i32, 1i32, FUNCTION_MODE_VIDEO))
     }
-    val _rb = link.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, imageSettingsGetBody(FUNCTION_MODE_VIDEO))
-    this.setState(link.copy(image = nextImg), m)
+    if (!wasTracking && link.connected) {
+      val _tr1 = link.sendCommand(seq, CMD_START_TRACK_AUTO_DETECT, Bytes())
+      val _sl4 = luna_sleep_ms(seq.next(), 700u64)
+      val _tr2 = link.sendCommand(seq, CMD_CLOSE_TRACKING, Bytes())
+      val _tr3 = link.sendCommand(seq, CMD_CANCEL_TRACKING, Bytes())
+    }
+    val nextImg = link.image.copy(afMode = 3i32, metering = 1i32)
+    val _rb = link.requestImageSettings(seq)
+    this.setState(link.copy(image = nextImg, tracking = wasTracking), m)
     return httpJsonOk(b"{\"ok\":true}")
   }
 

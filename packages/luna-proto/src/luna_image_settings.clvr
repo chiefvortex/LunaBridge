@@ -95,6 +95,28 @@ fun imageSettingsSetBody(s: &ImageSettings, functionMode: U64, withIq3a: Bool): 
   body
 }
 
+fun isValidAfMode(v: I32): Bool = v == 1i32 || v == 3i32 || v == 6i32
+fun isValidMetering(v: I32): Bool = v == 0i32 || v == 1i32
+
+fun afAndMeteringSetBody(afMode: I32, metering: I32, functionMode: U64): Bytes {
+  val af = if (isValidAfMode(afMode)) { afMode } else { 3i32 }
+  val met = if (isValidMetering(metering)) { metering } else { 1i32 }
+
+  var inner = Bytes()
+  protoWriteVarintField(inner, OPT_METERING, met.truncU32().toU64())
+  protoWriteVarintField(inner, OPT_AF_MODE, af.truncU32().toU64())
+
+  var packed = Bytes()
+  protoWriteVarint(packed, OPT_METERING.toU64())
+  protoWriteVarint(packed, OPT_AF_MODE.toU64())
+
+  var body = Bytes()
+  protoWriteBytesField(body, 1u32, packed)
+  protoWriteBytesField(body, 2u32, inner)
+  protoWriteVarintField(body, 3u32, functionMode)
+  body
+}
+
 fun imageSettingsAnswerBody(s: &ImageSettings): Bytes {
   val full = imageSettingsSetBody(s, FUNCTION_MODE_VIDEO, false)
   // Omit field 3 (functionMode) when answering GET
@@ -195,9 +217,13 @@ private fun imageSettingsParseOpts(opts: &Bytes, fallback: &ImageSettings): Imag
       } else if (tr.field == OPT_FILTER) { filt = v.truncI32(); any = true }
       else if (tr.field == OPT_FILTER_STRENGTH) { fstr = v.truncI32(); any = true }
       else if (tr.field == OPT_SHARPNESS) { sharp = v.truncI32(); any = true }
-      else if (tr.field == OPT_METERING) { met = v.truncI32(); any = true }
-      else if (tr.field == OPT_AF_MODE) { af = v.truncI32(); any = true }
-      else if (tr.field == OPT_COLOR_MODE) { col = v.truncI32(); any = true }
+      else if (tr.field == OPT_METERING) {
+        val mv = v.truncI32()
+        if (isValidMetering(mv)) { met = mv; any = true }
+      } else if (tr.field == OPT_AF_MODE) {
+        val av = v.truncI32()
+        if (isValidAfMode(av)) { af = av; any = true }
+      } else if (tr.field == OPT_COLOR_MODE) { col = v.truncI32(); any = true }
       pos = vr.next
     } else if (tr.wire == WIRE_BYTES) {
       val lr = protoReadVarint(opts, pos)
@@ -230,4 +256,10 @@ fun imageSettingsTryParse(payload: &Bytes, fallback: &ImageSettings): ImageSetti
   val opts = protoGetBytesField(payload, 2u32)
   if (opts != null) { return imageSettingsParseOpts(opts, fallback) }
   imageSettingsParseOpts(payload, fallback)
+}
+
+fun imageSettingsTryParseWrapped(payload: &Bytes, fallback: &ImageSettings): ImageSettings {
+  val opts = protoGetBytesField(payload, 2u32)
+  if (opts != null) { return imageSettingsParseOpts(opts, fallback) }
+  fallback.copy(ok = false)
 }

@@ -34,7 +34,9 @@ data CameraLinkState(
   val storage: LunaStorageState,
   val temperature: LunaTemperatureInfo,
   val remain: LunaRemainInfo,
-  val stopLiveCount: U64
+  val stopLiveCount: U64,
+  val pendingImageGetId: U32,
+  val pendingZoomGetId: U32
 )
 
 fun cameraLinkNew(isTele: Bool): CameraLinkState {
@@ -50,7 +52,7 @@ fun cameraLinkNew(isTele: Bool): CameraLinkState {
     LunaStorageState(false, 0u64, 0u64, 0u64, 0u64),
     LunaTemperatureInfo(false, 0u64, 0i32, 0u64),
     LunaRemainInfo(false, 0u64, 0u64),
-    0u64
+    0u64, 0u32, 0u32
   )
 }
 
@@ -76,6 +78,20 @@ fun CameraLinkState.sendCommand(&mut this, seq: &mut SeqGen, code: U16, protobuf
   true
 }
 
+fun CameraLinkState.requestZoom(&mut this, seq: &mut SeqGen): Bool {
+  if (!this.connected || this.sockHandle == 0u64) { return false }
+  val reqId = this.nextMsgId
+  this = this.copy(pendingZoomGetId = reqId)
+  this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, getZoomBody(FUNCTION_MODE_VIDEO))
+}
+
+fun CameraLinkState.requestImageSettings(&mut this, seq: &mut SeqGen): Bool {
+  if (!this.connected || this.sockHandle == 0u64) { return false }
+  val reqId = this.nextMsgId
+  this = this.copy(pendingImageGetId = reqId)
+  this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, imageSettingsGetBody(FUNCTION_MODE_VIDEO))
+}
+
 fun CameraLinkState.connectAndStart(
   &mut this,
   parser: &mut Ucd2StreamParser,
@@ -98,7 +114,9 @@ fun CameraLinkState.connectAndStart(
     lastFrameMs = now,
     liveStarted = false,
     liveStoppedSent = false,
-    lastTrackFrameMs = 0u64
+    lastTrackFrameMs = 0u64,
+    pendingImageGetId = 0u32,
+    pendingZoomGetId = 0u32
   )
 
   var gbuf = Bytes.zeros(256u64)
@@ -119,8 +137,8 @@ fun CameraLinkState.connectAndStart(
   ignB = this.sendCommand(seq, CMD_WAKE_GIMBAL, gimbalWakeBody())
   ignB = this.sendCommand(seq, CMD_GIMBAL_CONTROL, gimbalBackCenterBody())
   ignB = this.sendCommand(seq, CMD_GET_STORAGE, buildGetStorageBody(CARD_LOC_CAMERA_SD))
-  ignB = this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, getZoomBody(FUNCTION_MODE_VIDEO))
-  ignB = this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, imageSettingsGetBody(FUNCTION_MODE_VIDEO))
+  ignB = this.requestZoom(seq)
+  ignB = this.requestImageSettings(seq)
   this = this.copy(liveStarted = okLive)
   okLive
 }
@@ -143,7 +161,14 @@ fun CameraLinkState.sendStopLiveAndDisconnect(&mut this, seq: &mut SeqGen) {
     }
     val _ = luna_net_close_pinned(seq.next(), this.sockHandle)
   }
-  this = this.copy(connected = false, sockHandle = 0u64, liveStarted = false, lastTrackFrameMs = 0u64)
+  this = this.copy(
+    connected = false,
+    sockHandle = 0u64,
+    liveStarted = false,
+    lastTrackFrameMs = 0u64,
+    pendingImageGetId = 0u32,
+    pendingZoomGetId = 0u32
+  )
 }
 
 data VideoFrameEvent(val au: Bytes, val timestampMs: U64)
@@ -177,7 +202,14 @@ fun CameraLinkState.poll(
       break
     } else if (n == 0u64 || n == SHIM_ERR) {
       val _ = luna_net_close_pinned(seq.next(), this.sockHandle)
-      this = this.copy(connected = false, sockHandle = 0u64, liveStarted = false, lastTrackFrameMs = 0u64)
+      this = this.copy(
+        connected = false,
+        sockHandle = 0u64,
+        liveStarted = false,
+        lastTrackFrameMs = 0u64,
+        pendingImageGetId = 0u32,
+        pendingZoomGetId = 0u32
+      )
       break
     } else {
       reads = reads + 1u32
@@ -270,11 +302,25 @@ fun CameraLinkState.handleMessage(
     if (comp.ok) { this = this.copy(composition = comp) }
     return
   }
-  if (code == NOTIF_PHOTOGRAPHY_OPTIONS_CHANGED || code == CMD_GET_PHOTOGRAPHY_OPTIONS || code == RESPONSE_OK) {
+  if (code == NOTIF_PHOTOGRAPHY_OPTIONS_CHANGED || code == CMD_GET_PHOTOGRAPHY_OPTIONS) {
     val zr = tryParseZoomScale(msg.payload)
     if (zr.ok) { this = this.copy(zoom = zr.zoom) }
-    val im = imageSettingsTryParse(msg.payload, this.image)
+    val im = imageSettingsTryParseWrapped(msg.payload, this.image)
     if (im.ok) { this = this.copy(image = im) }
+    return
+  }
+  if (code == RESPONSE_OK) {
+    val mid = msg.messageId()
+    if (this.pendingZoomGetId != 0u32 && mid == this.pendingZoomGetId) {
+      val zr = tryParseZoomScale(msg.payload)
+      if (zr.ok) { this = this.copy(zoom = zr.zoom, pendingZoomGetId = 0u32) }
+      else { this = this.copy(pendingZoomGetId = 0u32) }
+    }
+    if (this.pendingImageGetId != 0u32 && mid == this.pendingImageGetId) {
+      val im = imageSettingsTryParseWrapped(msg.payload, this.image)
+      if (im.ok) { this = this.copy(image = im, pendingImageGetId = 0u32) }
+      else { this = this.copy(pendingImageGetId = 0u32) }
+    }
     val ga = gimbalTryParseAngle(msg.payload)
     if (ga.ok && (ga.grf != 0i32 || ga.yaw != 0.0f32 || ga.pitch != 0.0f32)) {
       this = this.copy(gimbalAngle = ga)

@@ -34,6 +34,7 @@ struct CameraStatus: Decodable {
     let colorMode: Int?
     let sharpness: Int?
     let afMode: Int?
+    let metering: Int?
     let tracking: Bool
     let trackState: Int?
     let trackBox: TrackBox?
@@ -78,6 +79,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     var isTele = false
     var aeMode = 0
     var afMode = 3 // 3 = AF-C Continuous, 6 = Product Showcase, 1 = AF-S
+    var metering = 1 // 1 = Face Priority, 0 = Matrix
     var wbAuto = true
     var wbKelvin = 5200.0
     var evValue = 0.0
@@ -251,6 +253,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
                 if let cm = st.colorMode, [1, 2, 5].contains(cm) { cameraColorMode = cm }
                 if let sh = st.sharpness, (0...2).contains(sh) { cameraSharpness = sh }
                 if let af = st.afMode, [1, 3, 6].contains(af) { afMode = af }
+                if let met = st.metering, (0...1).contains(met) { metering = met }
             }
 
             stallPolls = (st.connected && st.fps == 0) ? stallPolls + 1 : 0
@@ -431,6 +434,63 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     func setAfMode(_ mode: Int) {
         beginEditingControls()
         afMode = mode
+        let m = metering
+        Task {
+            _ = try? await postJSON("api/af", body: "{\"afMode\":\(mode),\"metering\":\(m)}")
+            await fetchStatus()
+            endEditingControls()
+        }
+    }
+
+    func setMetering(_ mode: Int) {
+        beginEditingControls()
+        metering = mode
+        let af = afMode
+        Task {
+            _ = try? await postJSON("api/af", body: "{\"afMode\":\(af),\"metering\":\(mode)}")
+            await fetchStatus()
+            endEditingControls()
+        }
+    }
+
+    func setIsTele(_ tele: Bool) {
+        beginEditingControls()
+        isTele = tele
+        applyZoom()
+        endEditingControls()
+    }
+
+    func setIsoValue(_ iso: Int) {
+        beginEditingControls()
+        isoValue = iso
+        applyImage()
+        endEditingControls()
+    }
+
+    func setShutterDenom(_ denom: Int) {
+        beginEditingControls()
+        shutterDenom = denom
+        applyImage()
+        endEditingControls()
+    }
+
+    func setWbAuto(_ auto: Bool) {
+        beginEditingControls()
+        wbAuto = auto
+        applyImage()
+        endEditingControls()
+    }
+
+    func setCameraColorMode(_ mode: Int) {
+        beginEditingControls()
+        cameraColorMode = mode
+        applyImage()
+        endEditingControls()
+    }
+
+    func setCameraSharpness(_ level: Int) {
+        beginEditingControls()
+        cameraSharpness = level
         applyImage()
         endEditingControls()
     }
@@ -438,6 +498,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     func triggerRefocus(hard: Bool = false) {
         beginEditingControls()
         afMode = 3
+        metering = 1
         Task {
             _ = try? await postJSON("api/refocus", body: "{\"restartLive\":\(hard)}")
             try? await Task.sleep(for: .milliseconds(hard ? 600 : 250))
@@ -479,7 +540,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         let ev = min(max(evValue, -2.0), 2.0)
         let iso = (aeMode == 3) ? isoValue : 0
         let shut = (aeMode == 3) ? (1.0 / Double(max(shutterDenom, 1))) : 0.0
-        let body = "{\"aeMode\":\(aeMode),\"iso\":\(iso),\"shutter\":\(shut),\"wbKelvin\":\(wb),\"ev\":\(ev),\"colorMode\":\(cameraColorMode),\"sharpness\":\(cameraSharpness),\"afMode\":\(afMode)}"
+        let body = "{\"aeMode\":\(aeMode),\"iso\":\(iso),\"shutter\":\(shut),\"wbKelvin\":\(wb),\"ev\":\(ev),\"colorMode\":\(cameraColorMode),\"sharpness\":\(cameraSharpness),\"afMode\":\(afMode),\"metering\":\(metering)}"
         Task { _ = try? await postJSON("api/image", body: body) }
     }
 
