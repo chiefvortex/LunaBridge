@@ -1,0 +1,7 @@
+[package]
+name = "luna.platform"
+
+[deps]
+"luna.crypto" = { path = "../luna-crypto", caps = [] }
+"luna.proto" = { path = "../luna-proto", caps = [] }
+std = { hash = "sha256:bdfa5f3e8dda90aaf7f13e9cc8389dcbdacb8363f1dd11c4f6ea02c66c6e730a", caps = [] }

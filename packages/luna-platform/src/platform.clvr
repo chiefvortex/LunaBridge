@@ -1,0 +1,126 @@
+package luna.platform
+
+// Host OS shim bindings (`native/shim/luna_os_shim.c`) for macOS & Linux.
+// Every foreign call takes a monotonic `seq: U64` and returns a `U64` status/handle so
+// `--caps=host` builds never CSE or eliminate side-effecting calls.
+
+const SHIM_ERR: U64 = 18446744073709551615u64
+const SHIM_AGAIN: U64 = 18446744073709551614u64
+const OS_MACOS: U64 = 1u64
+const OS_LINUX: U64 = 2u64
+
+private fun m0_1(s: U64): U64 = s & 0u64
+private fun m0_2(s: U64, a: U64): U64 = (s ^ a) & 0u64
+private fun m0_3(s: U64, a: U64, b: U64): U64 = (s ^ a ^ b) & 0u64
+private fun m0_b(s: U64, b: &Bytes): U64 = (s ^ b.len) & 0u64
+private fun m0_bb(s: U64, a: &Bytes, b: &Bytes): U64 = (s ^ a.len ^ b.len) & 0u64
+private fun m0_bbm(s: U64, a: &Bytes, b: &mut Bytes): U64 = (s ^ a.len ^ b.len) & 0u64
+private fun m0_hb(s: U64, h: U64, b: &Bytes): U64 = (s ^ h ^ b.len) & 0u64
+private fun m0_hbm(s: U64, h: U64, b: &mut Bytes): U64 = (s ^ h ^ b.len) & 0u64
+private fun m0_hbmt(s: U64, h: U64, b: &mut Bytes, t: U64): U64 = (s ^ h ^ b.len ^ t) & 0u64
+private fun m0_bm(s: U64, b: &mut Bytes): U64 = (s ^ b.len) & 0u64
+private fun m0_conn(s: U64, host: &Bytes, port: U64, ifIdx: U64, t: U64): U64 =
+  (s ^ host.len ^ port ^ ifIdx ^ t) & 0u64
+private fun m0_shm(s: U64, name: &Bytes, w: U32, h: U32, st: U32, sl: U32): U64 =
+  (s ^ name.len ^ w.toU64() ^ h.toU64() ^ st.toU64() ^ sl.toU64()) & 0u64
+private fun m0_shmw(s: U64, h: U64, b: &Bytes, ts: U64, idx: U64): U64 =
+  (s ^ h ^ b.len ^ ts ^ idx) & 0u64
+private fun m0_v4l2o(s: U64, d: &Bytes, w: U32, h: U32): U64 =
+  (s ^ d.len ^ w.toU64() ^ h.toU64()) & 0u64
+private fun m0_ndis(s: U64, h: U64, b: &Bytes, w: U32, ht: U32, st: U32, fn: U32, fd: U32): U64 =
+  (s ^ h ^ b.len ^ w.toU64() ^ ht.toU64() ^ st.toU64() ^ fn.toU64() ^ fd.toU64()) & 0u64
+
+// Processes
+pure extern fun luna_proc_spawn(seq: U64, cmd: &Bytes, argsNul: &Bytes): U64 models m0_bb
+pure extern fun luna_proc_write(seq: U64, h: U64, buf: &Bytes): U64 models m0_hb
+pure extern fun luna_proc_close_stdin(seq: U64, h: U64): U64 models m0_2
+pure extern fun luna_proc_read(seq: U64, h: U64, buf: &mut Bytes, timeoutMs: U64): U64 models m0_hbmt
+pure extern fun luna_proc_wait(seq: U64, h: U64, killFirst: U64): U64 models m0_3
+pure extern fun luna_proc_find_ffmpeg(seq: U64, out: &mut Bytes): U64 models m0_bm
+
+// Network adapters & interface-pinned TCP
+pure extern fun luna_net_list_adapters(seq: U64, out: &mut Bytes): U64 models m0_bm
+pure extern fun luna_net_connect_pinned(seq: U64, host: &Bytes, port: U64, ifIndex: U64, timeoutMs: U64): U64 models m0_conn
+pure extern fun luna_net_send_pinned(seq: U64, h: U64, buf: &Bytes): U64 models m0_hb
+pure extern fun luna_net_recv_pinned(seq: U64, h: U64, buf: &mut Bytes, timeoutMs: U64): U64 models m0_hbmt
+pure extern fun luna_net_close_pinned(seq: U64, h: U64): U64 models m0_2
+
+// POSIX Shared Memory LBR1 FrameRing
+pure extern fun luna_shm_create(seq: U64, name: &Bytes, w: U32, h: U32, stride: U32, slots: U32): U64 models m0_shm
+pure extern fun luna_shm_write_frame(seq: U64, h: U64, nv12: &Bytes, tsMs: U64, frameIdx: U64): U64 models m0_shmw
+pure extern fun luna_shm_read_seq(seq: U64, name: &Bytes): U64 models m0_b
+pure extern fun luna_shm_close(seq: U64, h: U64, unlinkShm: U64): U64 models m0_3
+
+// Linux v4l2loopback
+pure extern fun luna_v4l2_open(seq: U64, dev: &Bytes, w: U32, h: U32): U64 models m0_v4l2o
+pure extern fun luna_v4l2_write(seq: U64, h: U64, nv12: &Bytes): U64 models m0_hb
+pure extern fun luna_v4l2_close(seq: U64, h: U64): U64 models m0_2
+
+// Dynamic NDI v5
+pure extern fun luna_ndi_init(seq: U64): U64 models m0_1
+pure extern fun luna_ndi_create_sender(seq: U64, name: &Bytes): U64 models m0_b
+pure extern fun luna_ndi_send_nv12(seq: U64, h: U64, nv12: &Bytes, w: U32, ht: U32, stride: U32, fpsN: U32, fpsD: U32): U64 models m0_ndis
+pure extern fun luna_ndi_get_tally(seq: U64, h: U64): U64 models m0_2
+pure extern fun luna_ndi_destroy_sender(seq: U64, h: U64): U64 models m0_2
+
+// OS & absolute file helpers
+pure extern fun luna_os_kind(seq: U64): U64 models m0_1
+pure extern fun luna_sleep_ms(seq: U64, ms: U64): U64 models m0_2
+pure extern fun luna_wall_ms(seq: U64): U64 models m0_1
+pure extern fun luna_pid(seq: U64): U64 models m0_1
+pure extern fun luna_file_write_abs(seq: U64, path: &Bytes, dataBytes: &Bytes): U64 models m0_bb
+pure extern fun luna_file_read_abs(seq: U64, path: &Bytes, out: &mut Bytes): U64 models m0_bbm
+
+data SeqGen(val n: U64)
+
+fun SeqGen.next(&mut this): U64 {
+  val v = this.n +% 1u64
+  this = SeqGen(v)
+  v
+}
+
+fun seqNew(): SeqGen = SeqGen(1u64)
+
+fun findFfmpegPath(seq: &mut SeqGen): String {
+  var buf = Bytes.zeros(512u64)
+  val n = luna_proc_find_ffmpeg(seq.next(), buf)
+  if (n == 0u64 || n > buf.len) { return "" }
+  var out = Bytes()
+  out.append(buf.sub(0u64, n))
+  String.fromUtf8(out) ?: ""
+}
+
+// Helper to build NUL-separated argument buffer for luna_proc_spawn.
+fun packArgsNul(args: &Buf<String>): Bytes {
+  var out = Bytes()
+  for (i in 0u64 until args.len) {
+    out.append(args[i].utf8)
+    out.push(0u8)
+  }
+  out
+}
+
+// Run a short external command synchronously and collect up to 64 KiB of stdout.
+fun runCmdCapture(seq: &mut SeqGen, cmd: &String, args: &Buf<String>, maxWaitMs: U64): (Bool, Bytes) {
+  val packed = packArgsNul(args)
+  val h = luna_proc_spawn(seq.next(), cmd.utf8, packed)
+  if (h == 0u64) { return (false, Bytes()) }
+  val _ = luna_proc_close_stdin(seq.next(), h)
+  var out = Bytes()
+  var chunk = Bytes.zeros(4096u64)
+  val start = luna_wall_ms(seq.next())
+  var done = false
+  while (!done && out.len < 65536u64) decreases (65536u64 - out.len) {
+    val n = luna_proc_read(seq.next(), h, chunk, 50u64)
+    if (n == 0u64 || n == SHIM_ERR) {
+      done = true
+    } else if (n == SHIM_AGAIN) {
+      val now = luna_wall_ms(seq.next())
+      if (now -% start >= maxWaitMs) { done = true }
+    } else {
+      out.append(chunk.sub(0u64, n))
+    }
+  }
+  val code = luna_proc_wait(seq.next(), h, 1u64)
+  (code == 0u64, out)
+}

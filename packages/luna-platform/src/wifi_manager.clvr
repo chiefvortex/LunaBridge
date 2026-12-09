@@ -1,0 +1,117 @@
+package luna.platform
+
+import std.strings.*
+
+// Cross-platform Wi-Fi adapter enumeration & AP joiner (macOS networksetup / Linux nmcli & iw).
+
+data NetAdapter(
+  val ifIndex: U64,
+  val name: String,
+  val ipv4: String,
+  val ssid: String
+)
+
+fun parseAdapterLines(raw: &Bytes): Buf<NetAdapter> {
+  var list = Buf<NetAdapter>()
+  var own = Bytes()
+  own.append(raw)
+  val textOpt = String.fromUtf8(own)
+  if (textOpt == null) { return list }
+  val lines = textOpt.lines()
+  for (i in 0u64 until lines.size()) {
+    val line = lines.at(i).trim()
+    if (line.utf8.len > 0u64) {
+      val parts = line.split("|")
+      if (parts.size() >= 3u64) {
+        val idxStr = parts.at(0u64)
+        val ifName = parts.at(1u64)
+        val ip = parts.at(2u64)
+        val idxRes = parseU64(idxStr, 10u32)
+        val idx = when (idxRes) {
+          is Ok -> idxRes.value
+          is Err -> 0u64
+        }
+        if (idx > 0u64 && !ifName.startsWith("lo")) {
+          list.push(NetAdapter(idx, ifName, ip, ""))
+        }
+      }
+    }
+  }
+  list
+}
+
+// List active IPv4 network adapters with OS interface index.
+fun listNetworkAdapters(seq: &mut SeqGen): Buf<NetAdapter> {
+  var buf = Bytes.zeros(8192u64)
+  val n = luna_net_list_adapters(seq.next(), buf)
+  if (n == 0u64 || n > buf.len) { return Buf<NetAdapter>() }
+  var sub = Bytes()
+  sub.append(buf.sub(0u64, n))
+  parseAdapterLines(sub)
+}
+
+// Query currently associated SSID for a Wi-Fi interface (en0 on macOS, wlan0 on Linux).
+fun queryInterfaceSsid(seq: &mut SeqGen, ifName: &String): String {
+  val os = luna_os_kind(seq.next())
+  if (os == OS_MACOS) {
+    var args = Buf<String>()
+    args.push("-getairportnetwork")
+    args.push(ifName.share())
+    val (ok, out) = runCmdCapture(seq, "networksetup", args, 1500u64)
+    if (!ok) { return "" }
+    val txt = (String.fromUtf8(out) ?: "").trim()
+    val colon = txt.split(": ")
+    if (colon.size() >= 2u64) { return colon.at(1u64).trim() }
+    return ""
+  }
+  if (os == OS_LINUX) {
+    var args = Buf<String>()
+    args.push("-t"); args.push("-f"); args.push("active,ssid"); args.push("dev"); args.push("wifi"); args.push("list"); args.push("ifname"); args.push(ifName.share())
+    val (ok, out) = runCmdCapture(seq, "nmcli", args, 2000u64)
+    if (!ok) { return "" }
+    val txt = String.fromUtf8(out) ?: return ""
+    val lines = txt.lines()
+    for (i in 0u64 until lines.size()) {
+      val l = lines.at(i).trim()
+      if (l.startsWith("yes:")) {
+        return l.split(":").at(1u64).trim()
+      }
+    }
+  }
+  ""
+}
+
+// Join camera Wi-Fi AP (`Luna Ultra XXXXXX.OSC`) on the chosen adapter.
+fun joinCameraWifi(seq: &mut SeqGen, ifName: &String, ssid: &String, password: &String): Bool {
+  val os = luna_os_kind(seq.next())
+  if (os == OS_MACOS) {
+    var args = Buf<String>()
+    args.push("-setairportnetwork")
+    args.push(ifName.share())
+    args.push(ssid.share())
+    if (password.utf8.len > 0u64) { args.push(password.share()) }
+    val (ok, _) = runCmdCapture(seq, "networksetup", args, 8000u64)
+    return ok
+  }
+  if (os == OS_LINUX) {
+    var args = Buf<String>()
+    args.push("dev"); args.push("wifi"); args.push("connect"); args.push(ssid.share())
+    if (password.utf8.len > 0u64) { args.push("password"); args.push(password.share()) }
+    if (ifName.utf8.len > 0u64) { args.push("ifname"); args.push(ifName.share()) }
+    val (ok, _) = runCmdCapture(seq, "nmcli", args, 10000u64)
+    return ok
+  }
+  false
+}
+
+// Extract 6-char camera serial tail from SSID like "Luna Ultra 9SVKRS.OSC" or "Insta360 Luna Ultra 9SVKRS.OSC".
+fun extractSerialTailFromSsid(ssid: &String): String {
+  val osc = ssid.split(".OSC")
+  if (osc.size() < 2u64) { return "" }
+  val base = osc.at(0u64).trim()
+  val words = base.split(" ")
+  if (words.size() == 0u64) { return "" }
+  val last = words.at(words.size() - 1u64)
+  if (last == "Ultra" || last == "Luna") { return "" }
+  last
+}

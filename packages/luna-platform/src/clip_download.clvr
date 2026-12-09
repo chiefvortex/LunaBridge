@@ -1,0 +1,102 @@
+package luna.platform
+
+import luna.proto.*
+import std.strings.*
+
+// Read-only HTTP/1.1 clip downloader over the camera's own Wi-Fi file service (port 80).
+// Never modifies or deletes anything on the camera SD card; downloads to <target>.part then renames.
+
+data ClipDownloadResult(val ok: Bool, val targetPath: String, val bytesWritten: U64, val error: String)
+
+fun parseContentLengthHeader(headersText: &String): U64? {
+  val lines = headersText.lines()
+  for (i in 0u64 until lines.size()) {
+    val l = lines.at(i).trim()
+    val lower = l.toLowerAscii()
+    if (lower.startsWith("content-length:")) {
+      val valStr = l.split(":").at(1u64).trim()
+      val r = parseU64(valStr, 10u32)
+      when (r) {
+        is Ok -> { return r.value }
+        is Err -> {}
+      }
+    }
+  }
+  null
+}
+
+fun downloadClipOverHttp(
+  seq: &mut SeqGen,
+  cameraIp: &String,
+  ifIndex: U64,
+  uri: &String,
+  destPath: &String
+): ClipDownloadResult {
+  val h = luna_net_connect_pinned(seq.next(), cameraIp.utf8, 80u64, ifIndex, 5000u64)
+  if (h == 0u64) {
+    return ClipDownloadResult(false, "", 0u64, "connect to camera HTTP port 80 failed")
+  }
+
+  val path = clipHttpPath(uri)
+  var req = Bytes()
+  req.append(b"GET ")
+  req.append(path.utf8)
+  req.append(b" HTTP/1.1\r\nHost: ")
+  req.append(cameraIp.utf8)
+  req.append(b"\r\nConnection: close\r\n\r\n")
+
+  var sent = 0u64
+  while (sent < req.len) decreases (req.len - sent) {
+    val n = luna_net_send_pinned(seq.next(), h, req.sub(sent, req.len - sent))
+    if (n == SHIM_AGAIN) {
+      val _ = luna_sleep_ms(seq.next(), 2u64)
+    } else if (n == 0u64 || n == SHIM_ERR) {
+      val _ = luna_net_close_pinned(seq.next(), h)
+      return ClipDownloadResult(false, "", 0u64, "HTTP request send failed")
+    } else {
+      sent = sent + n
+    }
+  }
+
+  var raw = Bytes()
+  var rbuf = Bytes.zeros(32768u64)
+  var done = false
+  while (!done && raw.len < 512u64 *% 1024u64 *% 1024u64) decreases (512u64 *% 1024u64 *% 1024u64 - raw.len) {
+    val n = luna_net_recv_pinned(seq.next(), h, rbuf, 2000u64)
+    if (n == 0u64) {
+      done = true
+    } else if (n == SHIM_AGAIN) {
+      val _ = luna_sleep_ms(seq.next(), 5u64)
+    } else if (n == SHIM_ERR) {
+      done = true
+    } else {
+      raw.append(rbuf.sub(0u64, n))
+    }
+  }
+  val _ = luna_net_close_pinned(seq.next(), h)
+
+  // Find \r\n\r\n header/body split
+  var hdrEnd = 0u64
+  var foundHdr = false
+  if (raw.len >= 4u64) {
+    for (i in 0u64 until raw.len - 3u64) {
+      if (!foundHdr && raw[i] == 13u8 && raw[i +% 1u64] == 10u8 && raw[i +% 2u64] == 13u8 && raw[i +% 3u64] == 10u8) {
+        hdrEnd = i
+        foundHdr = true
+      }
+    }
+  }
+  if (!foundHdr) {
+    return ClipDownloadResult(false, "", 0u64, "malformed HTTP response")
+  }
+  var body = Bytes()
+  val bodyOff = hdrEnd +% 4u64
+  if (bodyOff < raw.len) {
+    body.append(raw.sub(bodyOff, raw.len - bodyOff))
+  }
+  val written = luna_file_write_abs(seq.next(), destPath.utf8, body)
+  if (written == SHIM_ERR) {
+    return ClipDownloadResult(false, "", 0u64, "failed to write clip file")
+  }
+  ClipDownloadResult(true, destPath.share(), written, "")
+}

@@ -1,0 +1,125 @@
+package luna.platform
+
+import luna.proto.*
+import luna.crypto.*
+import std.strings.*
+
+// BLE Pairing Session over the native helper subprocess:
+//   - macOS: native/ble-macos/luna-ble-macos (CoreBluetooth)
+//   - Linux: native/ble-linux/luna_ble_bluez.py (BlueZ D-Bus)
+// Protocol (newline-delimited text commands over stdin/stdout):
+//   -> SCAN <seconds>
+//   <- FOUND <address> <rssi> <name>
+//   -> CONNECT <address>
+//   <- CONNECTED
+//   -> WRITE <hex>
+//   <- NOTIFY <hex>
+//   -> QUIT
+
+data BleHelperProcess(val handle: U64, val os: U64)
+
+fun bleSpawnHelper(seq: &mut SeqGen, helperPath: &String): BleHelperProcess {
+  val os = luna_os_kind(seq.next())
+  var cmd = helperPath.share()
+  var args = Buf<String>()
+  if (cmd.utf8.len == 0u64) {
+    if (os == OS_MACOS) {
+      cmd = "build/luna-ble-macos"
+    } else {
+      cmd = "python3"
+      args.push("native/ble-linux/luna_ble_bluez.py")
+    }
+  }
+  val h = luna_proc_spawn(seq.next(), cmd.utf8, packArgsNul(args))
+  BleHelperProcess(h, os)
+}
+
+fun BleHelperProcess.sendLine(&this, seq: &mut SeqGen, line: &Bytes): Bool {
+  if (this.handle == 0u64) { return false }
+  var out = Bytes()
+  out.append(line)
+  out.push(10u8)
+  val n = luna_proc_write(seq.next(), this.handle, out)
+  n == out.len
+}
+
+fun BleHelperProcess.readLines(&this, seq: &mut SeqGen, timeoutMs: U64): Buf<String> {
+  var res = Buf<String>()
+  if (this.handle == 0u64) { return res }
+  var buf = Bytes.zeros(8192u64)
+  val n = luna_proc_read(seq.next(), this.handle, buf, timeoutMs)
+  if (n == 0u64 || n == SHIM_ERR || n == SHIM_AGAIN) { return res }
+  var sub = Bytes()
+  sub.append(buf.sub(0u64, n))
+  val txt = String.fromUtf8(sub) ?: return res
+  val lines = txt.lines()
+  for (i in 0u64 until lines.size()) {
+    val l = lines.at(i).trim()
+    if (l.utf8.len > 0u64) { res.push(l) }
+  }
+  res
+}
+
+fun BleHelperProcess.writeFrameChunked(&this, seq: &mut SeqGen, frame: &Bytes): Bool {
+  val chunks = bleChunkWrite(frame)
+  for (i in 0u64 until chunks.len) {
+    var cmd = Bytes()
+    cmd.append(b"WRITE ")
+    val hx = hexEncode(chunks[i])
+    cmd.append(hx.utf8)
+    if (!this.sendLine(seq, cmd)) { return false }
+    val _ = luna_sleep_ms(seq.next(), 10u64)
+  }
+  true
+}
+
+fun BleHelperProcess.close(&mut this, seq: &mut SeqGen) {
+  if (this.handle != 0u64) {
+    var ign1 = this.sendLine(seq, b"QUIT")
+    var ign2 = luna_proc_wait(seq.next(), this.handle, 1u64)
+    this = BleHelperProcess(0u64, this.os)
+  }
+}
+
+// Scan for Insta360 Luna Ultra cameras advertising BE80 over BLE.
+fun bleScanCameras(seq: &mut SeqGen, helperPath: &String, seconds: U64): BleCandidateList {
+  var list = bleCandidatesNew()
+  var proc = bleSpawnHelper(seq, helperPath)
+  if (proc.handle == 0u64) { return list }
+  var cmd = Bytes()
+  cmd.append(b"SCAN ")
+  strFmtU64(cmd, seconds)
+  val okSend = proc.sendLine(seq, cmd)
+  if (!okSend) {
+    proc.close(seq)
+    return list
+  }
+  val deadline = luna_wall_ms(seq.next()) +% seconds *% 1000u64 +% 1000u64
+  var done = false
+  var guard = 0u32
+  while (!done && guard < 200u32 && luna_wall_ms(seq.next()) < deadline) decreases (200u32 - guard) {
+    guard = guard + 1u32
+    val lines = proc.readLines(seq, 250u64)
+    for (i in 0u64 until lines.len) {
+      val line = lines[i].share()
+      if (line.startsWith("FOUND ")) {
+        val parts = line.split(" ")
+        if (parts.size() >= 4u64) {
+          val addr = parts.at(1u64)
+          val rssiStr = parts.at(2u64)
+          val rRes = parseI64(rssiStr, 10u32)
+          val rssi = when (rRes) {
+            is Ok -> rRes.value.truncI32()
+            is Err -> -90i32
+          }
+          val name = parts.at(3u64)
+          list.add(addr, name, rssi)
+        }
+      } else if (line == "SCAN_DONE") {
+        done = true
+      }
+    }
+  }
+  proc.close(seq)
+  list
+}

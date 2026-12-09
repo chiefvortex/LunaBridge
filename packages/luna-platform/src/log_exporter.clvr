@@ -1,0 +1,62 @@
+package luna.platform
+
+import std.strings.*
+
+// Format a structured diagnostics report for /api/diagnostics and log export.
+fun formatDiagnosticsReport(
+  seq: &mut SeqGen,
+  cameraId: &String,
+  cameraIp: &String,
+  port: U32,
+  decoderKind: &String,
+  framesDecoded: U64,
+  droppedFrames: U64,
+  telemetrySummary: &String
+): Bytes {
+  var out = Bytes()
+  out.append(b"=== LunaBridge Diagnostics ===\n")
+  val osKind = luna_os_kind(seq.next())
+  out.append(b"OS: ")
+  if (osKind == 1u64) { out.append(b"macOS\n") }
+  else if (osKind == 2u64) { out.append(b"Linux\n") }
+  else { out.append(b"Unix\n") }
+  out.append(b"PID: ")
+  strFmtU64(out, luna_pid(seq.next()))
+  out.append(b"\nWallMs: ")
+  strFmtU64(out, luna_wall_ms(seq.next()))
+  out.append(b"\nCamera: ")
+  out.append(cameraId.utf8)
+  out.append(b" @ ")
+  out.append(cameraIp.utf8)
+  out.push(58u8)
+  strFmtU64(out, port.toU64())
+  out.append(b"\nDecoder: ")
+  out.append(decoderKind.utf8)
+  out.append(b"\nFramesDecoded: ")
+  strFmtU64(out, framesDecoded)
+  out.append(b"  Dropped: ")
+  strFmtU64(out, droppedFrames)
+  out.append(b"\nTelemetry: ")
+  out.append(telemetrySummary.utf8)
+  out.append(b"\n\nNetwork Adapters:\n")
+  val adapters = listNetworkAdapters(seq)
+  for (i in 0u64 until adapters.len) {
+    out.append(b"  - idx=")
+    strFmtU64(out, adapters[i].ifIndex)
+    out.append(b" ")
+    out.append(adapters[i].name.utf8)
+    out.append(b" ip=")
+    out.append(adapters[i].ipv4.utf8)
+    if (adapters[i].ssid.utf8.len > 0u64) {
+      out.append(b" ssid=")
+      out.append(adapters[i].ssid.utf8)
+    }
+    out.push(10u8)
+  }
+  out
+}
+
+fun exportDiagnosticsFile(seq: &mut SeqGen, path: &String, report: &Bytes): Bool {
+  val wr = luna_file_write_abs(seq.next(), path.utf8, report)
+  wr != SHIM_ERR && wr == report.len
+}
