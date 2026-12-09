@@ -1,0 +1,105 @@
+package luna.daemon
+
+import std.strings.*
+import luna.proto.*
+import luna.platform.*
+
+// `lunabridge-probe` CLI: inspect OS adapters, BLE candidates, camera link, or LBR1 shared memory.
+
+fun runProbe(out: &mut Out, args: &Args) {
+  var seq = seqNew()
+
+  if (args.len() == 0u64) {
+    out.println(b"Usage: lunabridge-probe [--wifi] [--ble <helper>] [--shm <name>] [--ip <ip> --port <port>]")
+    return
+  }
+
+  var doWifi = false
+  var bleHelper = ""
+  var shmName = ""
+  var ip = ""
+  var port = 6666u32
+
+  var ai = 0u64
+  while (ai < args.len()) decreases (args.len() - ai) {
+    val a = String.fromUtf8(args.bytes(ai)) ?: ""
+    if (a == "--wifi") {
+      doWifi = true
+      ai = ai + 1u64
+    } else if (a == "--ble" && ai + 1u64 < args.len()) {
+      bleHelper = String.fromUtf8(args.bytes(ai + 1u64)) ?: ""
+      ai = ai + 2u64
+    } else if (a == "--shm" && ai + 1u64 < args.len()) {
+      shmName = String.fromUtf8(args.bytes(ai + 1u64)) ?: "LunaBridgeFrames"
+      ai = ai + 2u64
+    } else if (a == "--ip" && ai + 1u64 < args.len()) {
+      ip = String.fromUtf8(args.bytes(ai + 1u64)) ?: "192.168.42.1"
+      ai = ai + 2u64
+    } else if (a == "--port" && ai + 1u64 < args.len()) {
+      val s = String.fromUtf8(args.bytes(ai + 1u64)) ?: "6666"
+      val r = parseU64(s, 10u32)
+      when (r) { is Ok -> { port = r.value.truncU32() }; is Err -> {} }
+      ai = ai + 2u64
+    } else {
+      ai = ai + 1u64
+    }
+  }
+
+  if (doWifi) {
+    val adapters = listNetworkAdapters(seq)
+    for (i in 0u64 until adapters.len) {
+      var line = Bytes()
+      strFmtU64(line, adapters[i].ifIndex)
+      line.push(9u8); appendStr(line, adapters[i].name)
+      line.push(9u8); appendStr(line, adapters[i].ipv4)
+      val ssidB = strToBytes(adapters[i].ssid)
+      if (ssidB.len > 0u64) {
+        line.push(9u8); line.append(ssidB)
+      }
+      out.println(line)
+    }
+  }
+
+  if (strToBytes(bleHelper).len > 0u64) {
+    val cands = bleScanCameras(seq, bleHelper, 5u64)
+    var msg = Bytes(); msg.append(b"BLE candidates="); strFmtU64(msg, cands.items.len)
+    out.println(msg)
+    for (i in 0u64 until cands.items.len) {
+      var line = Bytes()
+      appendStr(line, cands.items[i].address)
+      line.push(32u8); appendStr(line, cands.items[i].name)
+      out.println(line)
+    }
+  }
+
+  if (strToBytes(shmName).len > 0u64) {
+    val wseq = luna_shm_read_seq(seq.next(), strToBytes(shmName))
+    var line = Bytes()
+    line.append(b"LBR1 /")
+    appendStr(line, shmName)
+    line.append(b" writeSeq=")
+    strFmtU64(line, wseq)
+    out.println(line)
+  }
+
+  if (strToBytes(ip).len > 0u64) {
+    var link = cameraLinkNew(false)
+    var parser = ucd2ParserNew()
+    val ok = link.connectAndStart(parser, seq, ip, port, 0u64)
+    var msg = Bytes()
+    msg.append(b"Camera ")
+    appendStr(msg, ip)
+    msg.push(58u8)
+    strFmtU64(msg, port.toU64())
+    msg.append(if (ok) { b" connected" } else { b" failed" })
+    out.println(msg)
+    if (ok) {
+      var clips = Buf<LunaClipInfo>()
+      var recFile = Buf<U8>()
+      val evs = link.poll(parser, clips, recFile, seq, 300u64)
+      var evMsg = Bytes(); evMsg.append(b"Initial video AUs="); strFmtU64(evMsg, evs.len)
+      out.println(evMsg)
+      link.sendStopLiveAndDisconnect(seq)
+    }
+  }
+}

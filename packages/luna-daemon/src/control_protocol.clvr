@@ -1,0 +1,381 @@
+package luna.daemon
+
+import std.json.*
+import std.strings.*
+import std.math.*
+import luna.proto.*
+import luna.platform.*
+
+// Pure HTTP request/route parsing and JSON response builders for LocalControlRoutes.
+
+data HttpRequest(
+  val method: String,
+  val path: String,
+  val query: String,
+  val body: Bytes
+)
+
+data HttpResponse(
+  val statusCode: U32,
+  val contentType: String,
+  val body: Bytes
+)
+
+fun copyBytes(src: &Bytes): Bytes {
+  var out = Bytes.withCapacity(src.len)
+  out.append(src)
+  out
+}
+
+fun appendStr(out: &mut Buf<U8>, s: &String) {
+  val copy = s.share()
+  out.append(copy.utf8)
+}
+
+fun strToBytes(s: &String): Bytes {
+  val copy = s.share()
+  copyBytes(copy.utf8)
+}
+
+fun httpJsonOk(json: &Bytes): HttpResponse = HttpResponse(200u32, "application/json", copyBytes(json))
+fun httpTextOk(txt: &Bytes): HttpResponse = HttpResponse(200u32, "text/plain; charset=utf-8", copyBytes(txt))
+fun httpHtmlOk(html: &Bytes): HttpResponse = HttpResponse(200u32, "text/html; charset=utf-8", copyBytes(html))
+fun httpPngOk(png: &Bytes): HttpResponse = HttpResponse(200u32, "image/png", copyBytes(png))
+fun httpNotFound(): HttpResponse = HttpResponse(404u32, "application/json", copyBytes(b"{\"ok\":false,\"error\":\"not_found\"}"))
+
+private fun jsonOptStr(v: &JsonValue, key: &String, defVal: String): String {
+  val child = v.get(key) ?: return defVal
+  child.asStr() ?: defVal
+}
+
+private fun jsonOptF64(v: &JsonValue, key: &String, defVal: F64): F64 {
+  val child = v.get(key) ?: return defVal
+  child.asF64() ?: defVal
+}
+
+private fun jsonOptBool(v: &JsonValue, key: &String, defVal: Bool): Bool {
+  val child = v.get(key) ?: return defVal
+  child.asBool() ?: defVal
+}
+
+private fun jsonOptU32(v: &JsonValue, key: &String, defVal: U32): U32 {
+  val child = v.get(key) ?: return defVal
+  val f = child.asF64() ?: return defVal
+  if (f != f || f < 0.0 || f > 4294967295.0) { return defVal }
+  f.truncI64().truncU32()
+}
+
+private fun jsonOptI32(v: &JsonValue, key: &String, defVal: I32): I32 {
+  val child = v.get(key) ?: return defVal
+  val f = child.asF64() ?: return defVal
+  if (f != f || f < -2147483648.0 || f > 2147483647.0) { return defVal }
+  f.truncI64().truncI32()
+}
+
+// Find byte subsequence position or maxU64.
+fun findBytes(haystack: &Bytes, needle: &Bytes, start: U64): U64 {
+  if (needle.len == 0u64) { return start }
+  if (haystack.len < start +% needle.len) { return 0xFFFFFFFFFFFFFFFFu64 }
+  val limit = haystack.len - needle.len +% 1u64
+  for (i in start until limit) {
+    var eq = true
+    for (j in 0u64 until needle.len) {
+      if (haystack[i +% j] != needle[j]) { eq = false; break }
+    }
+    if (eq) { return i }
+  }
+  0xFFFFFFFFFFFFFFFFu64
+}
+
+// Parse HTTP/1.x request bytes -> HttpRequest? (null if incomplete).
+fun parseHttpRequest(raw: &Bytes): HttpRequest? {
+  val hdrEnd = findBytes(raw, b"\r\n\r\n", 0u64)
+  if (hdrEnd == 0xFFFFFFFFFFFFFFFFu64) { return null }
+  var hdrCopy = Bytes()
+  hdrCopy.append(raw.sub(0u64, hdrEnd))
+  val hdrText = String.fromUtf8(hdrCopy) ?: return null
+  val lines = hdrText.lines()
+  if (lines.size() == 0u64) { return null }
+
+  val firstLine = lines.at(0u64).trim()
+  val parts = firstLine.split(" ")
+  if (parts.size() < 2u64) { return null }
+  val method = parts.at(0u64)
+  val rawTarget = parts.at(1u64)
+  val targetBytes = strToBytes(rawTarget)
+
+  var path = rawTarget.share()
+  var query = ""
+  val qIdx = findBytes(targetBytes, b"?", 0u64)
+  if (qIdx != 0xFFFFFFFFFFFFFFFFu64) {
+    var pB = Bytes(); pB.append(targetBytes.sub(0u64, qIdx))
+    var qB = Bytes(); qB.append(targetBytes.sub(qIdx +% 1u64, targetBytes.len - (qIdx +% 1u64)))
+    path = String.fromUtf8(pB) ?: "/"
+    query = String.fromUtf8(qB) ?: ""
+  }
+
+  var contentLen = 0u64
+  for (i in 1u64 until lines.size()) {
+    val line = lines.at(i).trim()
+    val lower = line.toLowerAscii()
+    if (lower.startsWith("content-length:")) {
+      val lowerB = strToBytes(lower)
+      val colonIdx = findBytes(lowerB, b":", 0u64)
+      if (colonIdx != 0xFFFFFFFFFFFFFFFFu64) {
+        var valB = Bytes(); valB.append(lowerB.sub(colonIdx +% 1u64, lowerB.len - (colonIdx +% 1u64)))
+        val valS = (String.fromUtf8(valB) ?: "0").trim()
+        val parsed = parseU64(valS, 10u32)
+        when (parsed) {
+          is Ok -> { contentLen = parsed.value }
+          is Err -> {}
+        }
+      }
+    }
+  }
+
+  val bodyStart = hdrEnd +% 4u64
+  if (raw.len < bodyStart +% contentLen) { return null }
+  var body = Bytes()
+  if (contentLen > 0u64) {
+    body.append(raw.sub(bodyStart, contentLen))
+  }
+  HttpRequest(method, path, query, body)
+}
+
+fun encodeHttpResponse(resp: &HttpResponse): Bytes {
+  var out = Bytes()
+  out.append(b"HTTP/1.1 ")
+  strFmtU64(out, resp.statusCode.toU64())
+  if (resp.statusCode == 200u32) { out.append(b" OK\r\n") }
+  else if (resp.statusCode == 400u32) { out.append(b" Bad Request\r\n") }
+  else { out.append(b" Not Found\r\n") }
+  out.append(b"Content-Type: ")
+  appendStr(out, resp.contentType)
+  out.append(b"\r\nContent-Length: ")
+  strFmtU64(out, resp.body.len)
+  out.append(b"\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n")
+  out.append(resp.body)
+  out
+}
+
+data PresetRouteMatch(val matched: Bool, val slot: U32, val isSave: Bool)
+
+fun matchPresetRoute(path: &String): PresetRouteMatch {
+  if (!path.startsWith("/api/preset/")) { return PresetRouteMatch(false, 0u32, false) }
+  val b = strToBytes(path)
+  if (b.len < 13u64) { return PresetRouteMatch(false, 0u32, false) }
+  val c = b[12u64]
+  if (c < 49u8 || c > 54u8) { return PresetRouteMatch(false, 0u32, false) }
+  val slot = (c - 48u8).toU32()
+  if (b.len == 13u64) { return PresetRouteMatch(true, slot, false) }
+  if (path.endsWith("/save") && b.len == 18u64) { return PresetRouteMatch(true, slot, true) }
+  PresetRouteMatch(false, 0u32, false)
+}
+
+data GimbalCmdInput(
+  val action: String,
+  val roll: F64,
+  val pitch: F64,
+  val yaw: F64,
+  val upDownDegSec: F64,
+  val leftRightDegSec: F64
+)
+
+fun parseGimbalJson(body: &Bytes): GimbalCmdInput {
+  val txt = String.fromUtf8(copyBytes(body)) ?: "{}"
+  val pr = parseJson(txt)
+  when (pr) {
+    is Err -> GimbalCmdInput("center", 0.0, 0.0, 0.0, 0.0, 0.0)
+    is Ok -> {
+      val v = pr.value.share()
+      GimbalCmdInput(
+        jsonOptStr(v, "action", "center"),
+        jsonOptF64(v, "roll", 0.0),
+        jsonOptF64(v, "pitch", 0.0),
+        jsonOptF64(v, "yaw", 0.0),
+        jsonOptF64(v, "upDown", 0.0),
+        jsonOptF64(v, "leftRight", 0.0)
+      )
+    }
+  }
+}
+
+data ZoomCmdInput(val zoom: F64, val isTele: Bool)
+
+fun parseZoomJson(body: &Bytes): ZoomCmdInput {
+  val txt = String.fromUtf8(copyBytes(body)) ?: "{}"
+  val pr = parseJson(txt)
+  when (pr) {
+    is Err -> ZoomCmdInput(1.0, false)
+    is Ok -> {
+      val v = pr.value.share()
+      ZoomCmdInput(jsonOptF64(v, "zoom", 1.0), jsonOptBool(v, "isTele", false))
+    }
+  }
+}
+
+data TrackCmdInput(
+  val enabled: Bool,
+  val hasClick: Bool,
+  val clickX: F64,
+  val clickY: F64,
+  val hasAnchor: Bool,
+  val anchor: U32
+)
+
+fun parseTrackingJson(body: &Bytes): TrackCmdInput {
+  val txt = String.fromUtf8(copyBytes(body)) ?: "{}"
+  val pr = parseJson(txt)
+  when (pr) {
+    is Err -> TrackCmdInput(false, false, 0.5, 0.5, false, 4u32)
+    is Ok -> {
+      val v = pr.value.share()
+      val en = jsonOptBool(v, "enabled", true)
+      val cxOpt = v.get("clickX")
+      val cyOpt = v.get("clickY")
+      val hasClick = cxOpt != null && cyOpt != null
+      val cx = if (hasClick) { jsonOptF64(v, "clickX", 0.5) } else { 0.5 }
+      val cy = if (hasClick) { jsonOptF64(v, "clickY", 0.5) } else { 0.5 }
+      val ancOpt = v.get("anchor")
+      val hasAnchor = ancOpt != null
+      val anc = jsonOptU32(v, "anchor", 4u32)
+      TrackCmdInput(en, hasClick, cx, cy, hasAnchor, anc)
+    }
+  }
+}
+
+data PatrolCmdInput(val active: Bool, val slotA: U32, val slotB: U32, val dwellSec: F64, val speed: F64)
+
+fun parsePatrolJson(body: &Bytes): PatrolCmdInput {
+  val txt = String.fromUtf8(copyBytes(body)) ?: "{}"
+  val pr = parseJson(txt)
+  when (pr) {
+    is Err -> PatrolCmdInput(false, 1u32, 2u32, 4.0, 20.0)
+    is Ok -> {
+      val v = pr.value.share()
+      PatrolCmdInput(
+        jsonOptBool(v, "active", false),
+        jsonOptU32(v, "slotA", 1u32),
+        jsonOptU32(v, "slotB", 2u32),
+        jsonOptF64(v, "dwellSec", 4.0),
+        jsonOptF64(v, "speed", 20.0)
+      )
+    }
+  }
+}
+
+fun parseImageJson(body: &Bytes, fallback: &ImageSettings): ImageSettings {
+  val txt = String.fromUtf8(copyBytes(body)) ?: "{}"
+  val pr = parseJson(txt)
+  when (pr) {
+    is Err -> fallback.copy()
+    is Ok -> {
+      val v = pr.value.share()
+      val evDef = fallback.evTenths.toF64() / 10.0
+      val evNew = jsonOptF64(v, "ev", evDef)
+      val evT = if (evNew == evNew && evNew > -10.0 && evNew < 10.0) {
+        (evNew * 10.0).truncI64().truncI32()
+      } else { fallback.evTenths }
+      val prog = jsonOptI32(v, "aeMode", fallback.program)
+      val kb = jsonOptI32(v, "wbKelvin", fallback.kelvin)
+      val sh = jsonOptI32(v, "sharpness", fallback.sharpness)
+      fallback.copy(program = prog, evTenths = evT, kelvin = kb, sharpness = sh)
+    }
+  }
+}
+
+fun parseRecordActiveJson(body: &Bytes): Bool {
+  val txt = String.fromUtf8(copyBytes(body)) ?: "{}"
+  val pr = parseJson(txt)
+  when (pr) {
+    is Err -> false
+    is Ok -> {
+      val v = pr.value.share()
+      jsonOptBool(v, "active", false)
+    }
+  }
+}
+
+fun parseReplaySecondsJson(body: &Bytes): U64 {
+  val txt = String.fromUtf8(copyBytes(body)) ?: "{}"
+  val pr = parseJson(txt)
+  when (pr) {
+    is Err -> 30u64
+    is Ok -> {
+      val v = pr.value.share()
+      jsonOptU32(v, "seconds", 30u32).toU64()
+    }
+  }
+}
+
+fun buildStatusJson(
+  cameraIp: &String,
+  port: U32,
+  shmName: &String,
+  link: &CameraLinkState,
+  framesDecoded: U64,
+  width: U32,
+  height: U32,
+  shmWriteSeq: U64,
+  ndiTally: Bool,
+  parked: Bool,
+  patrolActive: Bool,
+  fps: U64
+): Bytes {
+  var boxObj = jsonNull()
+  if (link.tracking && link.trackData.rect.ok) {
+    boxObj = jsonObject()
+    boxObj = boxObj.with("x", jsonNum(link.trackData.rect.x.toF64()))
+    boxObj = boxObj.with("y", jsonNum(link.trackData.rect.y.toF64()))
+    boxObj = boxObj.with("w", jsonNum(link.trackData.rect.width.toF64()))
+    boxObj = boxObj.with("h", jsonNum(link.trackData.rect.height.toF64()))
+  }
+
+  var root = jsonObject()
+  root = root.with("ok", jsonBool(true))
+  root = root.with("connected", jsonBool(link.connected))
+  root = root.with("cameraIp", jsonStr(cameraIp.share()))
+  root = root.with("port", jsonNum(port.toF64()))
+  root = root.with("shmName", jsonStr(shmName.share()))
+  root = root.with("batteryPct", jsonNum(link.battery.percent.toF64()))
+  root = root.with("tempC", jsonNum(link.temperature.valueC.toF64()))
+  root = root.with("sdFreeMb", jsonNum((link.storage.freeBytes / 1048576u64).toF64()))
+  root = root.with("recording", jsonBool(link.recording))
+  root = root.with("recordingSec", jsonNum(link.recordingSeconds.toF64()))
+  root = root.with("framesDecoded", jsonNum(framesDecoded.toF64()))
+  root = root.with("shmWriteSeq", jsonNum(shmWriteSeq.toF64()))
+  root = root.with("width", jsonNum(width.toF64()))
+  root = root.with("height", jsonNum(height.toF64()))
+  root = root.with("fps", jsonNum(fps.toF64()))
+  root = root.with("ndiTally", jsonBool(ndiTally))
+  root = root.with("parked", jsonBool(parked))
+  root = root.with("yaw", jsonNum(link.gimbalAngle.yaw.toF64()))
+  root = root.with("pitch", jsonNum(link.gimbalAngle.pitch.toF64()))
+  root = root.with("roll", jsonNum(link.gimbalAngle.roll.toF64()))
+  root = root.with("zoom", jsonNum(link.zoom))
+  root = root.with("isTele", jsonBool(link.isTeleLens))
+  root = root.with("tracking", jsonBool(link.tracking))
+  root = root.with("patrolActive", jsonBool(patrolActive))
+  root = root.with("trackBox", boxObj)
+
+  val txt = root.stringify()
+  strToBytes(txt)
+}
+
+fun buildClipsJson(clips: &Buf<LunaClipInfo>): Bytes {
+  var arr = jsonArray()
+  for (i in 0u64 until clips.len) {
+    var item = jsonObject()
+    val nm = clipFileName(clips[i].uri)
+    item = item.with("name", jsonStr(nm))
+    item = item.with("uri", jsonStr(clips[i].uri.share()))
+    item = item.with("durationSec", jsonNum((clips[i].durationMs / 1000u32).toF64()))
+    item = item.with("createdUnixMs", jsonNum(clips[i].createdUnixMs.toF64()))
+    arr = arr.plus(item)
+  }
+  var root = jsonObject()
+  root = root.with("ok", jsonBool(true))
+  root = root.with("clips", arr)
+  val txt = root.stringify()
+  strToBytes(txt)
+}

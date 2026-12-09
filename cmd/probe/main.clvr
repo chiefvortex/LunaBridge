@@ -1,0 +1,9 @@
+package lunabridge.probe.cmd
+
+import luna.daemon.*
+
+fun main(io: Io) {
+  var out = io.out
+  val args = io.args
+  runProbe(out, args)
+}

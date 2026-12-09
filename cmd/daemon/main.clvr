@@ -1,0 +1,11 @@
+package lunabridge.daemon.cmd
+
+import luna.daemon.*
+
+partial fun main(io: Io) {
+  var out = io.out
+  var err = io.err
+  var net = io.net
+  val args = io.args
+  runDaemon(out, err, net, args)
+}

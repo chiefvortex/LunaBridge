@@ -1,0 +1,101 @@
+package luna.daemon
+
+import std.strings.*
+import luna.proto.*
+import luna.platform.*
+
+// Non-blocking HTTP/1.1 listener using CleverLang `io.net`.
+
+data HttpClientConn(val handle: U64, val rxBuf: Bytes, val startedMs: U64)
+
+data HttpServerState(
+  val listenHandle: U64,
+  val port: U32,
+  val clients: Buf<HttpClientConn>
+)
+
+fun httpServerStart(net: &mut Net, bindHost: &String, port: U32): HttpServerState {
+  val l = net.listenOn(bindHost.utf8, port.toU64())
+  if (l == 0u64) {
+    return HttpServerState(0u64, port, Buf<HttpClientConn>())
+  }
+  val _ = net.setNonBlock(l)
+  HttpServerState(l, port, Buf<HttpClientConn>())
+}
+
+fun HttpServerState.stop(&mut this, net: &mut Net) {
+  for (i in 0u64 until this.clients.len) {
+    val _ = net.close(this.clients[i].handle)
+  }
+  if (this.listenHandle != 0u64) {
+    val _ = net.close(this.listenHandle)
+  }
+  this = HttpServerState(0u64, this.port, Buf<HttpClientConn>())
+}
+
+// Accept new HTTP clients and return any complete requests alongside their client handles.
+data PendingHttpReq(val clientHandle: U64, val req: HttpRequest)
+
+fun HttpServerState.pollRequests(&mut this, net: &mut Net, nowMs: U64): Buf<PendingHttpReq> {
+  var ready = Buf<PendingHttpReq>()
+  if (this.listenHandle == 0u64) { return ready }
+
+  // Accept up to 8 pending connections without blocking
+  var nextClients = Buf<HttpClientConn>()
+  for (i in 0u64 until this.clients.len) {
+    nextClients.push(this.clients[i].share())
+  }
+  var accCount = 0u32
+  while (accCount < 8u32) decreases (8u32 - accCount) {
+    accCount = accCount + 1u32
+    val ch = net.acceptNonBlock(this.listenHandle)
+    if (ch == netAgain || ch == 0u64 || ch == fsFail) { break }
+    val _ = net.setNonBlock(ch)
+    nextClients.push(HttpClientConn(ch, Bytes(), nowMs))
+  }
+
+  var surviving = Buf<HttpClientConn>()
+  var rbuf = Bytes.zeros(8192u64)
+  for (ci in 0u64 until nextClients.len) {
+    val c = nextClients[ci].share()
+    val n = net.recv(c.handle, rbuf)
+    var buf = copyBytes(c.rxBuf)
+    var closed = false
+    if (n == 0u64 || n == fsFail) {
+      closed = true
+    } else if (n != netAgain && n <= rbuf.len) {
+      buf.append(rbuf.sub(0u64, n))
+    }
+
+    val parsed = parseHttpRequest(buf)
+    if (parsed != null) {
+      ready.push(PendingHttpReq(c.handle, parsed))
+      // Request handled once we reply and close in caller
+    } else if (!closed && nowMs -% c.startedMs < 4000u64 && buf.len < 65536u64) {
+      surviving.push(HttpClientConn(c.handle, buf, c.startedMs))
+    } else {
+      val _ = net.close(c.handle)
+    }
+  }
+  this = HttpServerState(this.listenHandle, this.port, surviving)
+  ready
+}
+
+fun httpReplyAndClose(net: &mut Net, clientHandle: U64, resp: &HttpResponse) {
+  val wire = encodeHttpResponse(resp)
+  var sent = 0u64
+  var retries = 0u32
+  var seq = seqNew()
+  while (sent < wire.len && retries < 1000u32) decreases (wire.len - sent + 1000u64 - retries.toU64()) {
+    val n = net.send(clientHandle, wire.sub(sent, wire.len - sent))
+    if (n == netAgain) {
+      retries = retries + 1u32
+      var ignSlp = luna_sleep_ms(seq.next(), 2u64)
+    } else if (n == 0u64 || n == fsFail) {
+      break
+    } else {
+      sent = sent + n
+    }
+  }
+  var ignCl = net.close(clientHandle)
+}

@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-layout="cockpit">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LunaBridge - Wireless Camera Control</title>
+<style>
+  :root {
+    --bg: #0b0c0e;
+    --surface: #121417;
+    --surface-2: #181b20;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --fg: #f3f4f6;
+    --fg-muted: #9aa0a8;
+    --accent: #e8661a;
+    --accent-dim: rgba(232, 102, 26, 0.16);
+    --danger: #dc2626;
+    --ok: #16a34a;
+    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --radius: 4px;
+  }
+  html[data-theme="light"] {
+    --bg: #e9e6da;
+    --surface: #efede3;
+    --surface-2: #e1ddd0;
+    --border: rgba(17, 18, 20, 0.12);
+    --border-strong: rgba(17, 18, 20, 0.24);
+    --fg: #111214;
+    --fg-muted: #55585f;
+    --accent: #d95712;
+    --accent-dim: rgba(217, 87, 18, 0.12);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .caps { text-transform: uppercase; letter-spacing: 0.08em; font-size: 10px; font-weight: 600; color: var(--fg-muted); }
+
+  /* Top Command Bar */
+  header.topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-mark {
+    width: 10px;
+    height: 10px;
+    background: var(--accent);
+    border-radius: 1px;
+  }
+  .brand-title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .brand-sub {
+    color: var(--fg-muted);
+    font-size: 11px;
+  }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Controls */
+  select, input[type="text"], input[type="number"] {
+    background: var(--surface-2);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 5px 8px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  button {
+    background: var(--surface-2);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 5px 10px;
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease;
+  }
+  button:hover { border-color: var(--border-strong); }
+  button.primary {
+    background: var(--accent);
+    color: #ffffff;
+    border-color: var(--accent);
+  }
+  button.active {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+    color: var(--fg);
+  }
+  button.danger {
+    border-color: rgba(220, 38, 38, 0.5);
+    color: #fca5a5;
+  }
+  html[data-theme="light"] button.danger { color: #b91c1c; }
+
+  .pill-group {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .pill-group button {
+    border: none;
+    border-right: 1px solid var(--border);
+    border-radius: 0;
+    padding: 5px 9px;
+  }
+  .pill-group button:last-child { border-right: none; }
+
+  /* Telemetry Strip */
+  section.telemetry-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1px;
+    background: var(--border);
+    border-bottom: 1px solid var(--border);
+  }
+  .telem-cell {
+    flex: 1 1 110px;
+    background: var(--surface);
+    padding: 7px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .telem-val { font-size: 12px; font-weight: 600; }
+  .dot-live {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--fg-muted);
+    margin-right: 6px;
+  }
+  .dot-live.ok { background: var(--ok); }
+  .dot-live.rec { background: var(--accent); }
+
+  /* Workspace Grid Layouts */
+  main.workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(340px, 430px);
+    gap: 1px;
+    background: var(--border);
+    min-height: calc(100vh - 90px);
+  }
+  html[data-layout="studio"] main.workspace {
+    grid-template-columns: minmax(0, 2.2fr) minmax(320px, 390px);
+  }
+  html[data-layout="assistant"] main.workspace {
+    grid-template-columns: 1fr;
+    max-width: 960px;
+    margin: 0 auto;
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+  }
+  html[data-layout="assistant"] .adv-only { display: none; }
+
+  @media (max-width: 980px) {
+    main.workspace { grid-template-columns: 1fr; }
+  }
+
+  .stage-col, .rail-col {
+    background: var(--bg);
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Video Monitor Frame */
+  .monitor-shell {
+    position: relative;
+    background: #050607;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    aspect-ratio: 16 / 9;
+    width: 100%;
+  }
+  .monitor-shell img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    user-select: none;
+  }
+  .monitor-shell canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+  }
+  .hud-corners {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    right: 12px;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.88);
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  }
+  .hud-badge {
+    background: rgba(11, 12, 14, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    padding: 3px 7px;
+    border-radius: 2px;
+  }
+  .hud-badge.tally { border-color: var(--accent); color: #ffffff; background: rgba(232, 102, 26, 0.85); }
+
+  /* Transport Strip under video */
+  .transport-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  /* Cards */
+  .panel {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .panel-hdr {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .grow { flex: 1 1 auto; }
+  label.field { display: flex; flex-direction: column; gap: 3px; flex: 1 1 95px; }
+  input[type="range"] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+
+  /* Gimbal D-Pad + Anchor Matrix */
+  .dpad {
+    display: grid;
+    grid-template-columns: repeat(3, 44px);
+    grid-template-rows: repeat(3, 38px);
+    gap: 4px;
+    justify-content: center;
+  }
+  .anchor-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 4px;
+    max-width: 150px;
+  }
+  .preset-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .preset-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 7px 8px;
+    text-align: left;
+  }
+  .preset-btn small { color: var(--fg-muted); font-size: 10px; font-weight: 400; }
+
+  /* Clips List & Diagnostics */
+  .clips-list {
+    max-height: 180px;
+    overflow-y: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .clip-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+  }
+  .clip-row:last-child { border-bottom: none; }
+  pre.diag-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 8px;
+    font-size: 11px;
+    max-height: 160px;
+    overflow: auto;
+    white-space: pre-wrap;
+  }
+  .toast {
+    position: fixed;
+    bottom: 14px;
+    right: 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--accent);
+    color: var(--fg);
+    padding: 8px 12px;
+    border-radius: var(--radius);
+    font-size: 12px;
+    display: none;
+    z-index: 40;
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" id="brandMark"></span>
+    <div>
+      <div class="brand-title">LunaBridge</div>
+      <div class="brand-sub mono" id="connSubtitle">192.168.42.1:6666 // LBR1</div>
+    </div>
+  </div>
+  <div class="toolbar">
+    <select id="cameraSelect" title="Camera Profile">
+      <option value="cam1">Cam 1 · Luna Ultra</option>
+      <option value="cam2">Cam 2 · Luna Secondary</option>
+    </select>
+    <div class="pill-group" role="group" aria-label="Layout mode">
+      <button data-set-layout="assistant">Assistant</button>
+      <button data-set-layout="cockpit" class="active">Cockpit</button>
+      <button data-set-layout="studio">Studio</button>
+    </div>
+    <div class="pill-group" role="group" aria-label="Theme">
+      <button data-set-theme="dark" class="active">Dark</button>
+      <button data-set-theme="light">Paper</button>
+    </div>
+    <button id="btnWake">Wake Gimbal</button>
+    <button id="btnDiag">Diagnostics</button>
+    <button id="btnShutdown" class="danger">Stop Live</button>
+  </div>
+</header>
+
+<section class="telemetry-strip mono">
+  <div class="telem-cell"><span class="caps">Link</span><span class="telem-val" id="tLink"><span class="dot-live" id="linkDot"></span>WAIT</span></div>
+  <div class="telem-cell"><span class="caps">Battery</span><span class="telem-val" id="tBat">--%</span></div>
+  <div class="telem-cell"><span class="caps">Temp</span><span class="telem-val" id="tTemp">-- C</span></div>
+  <div class="telem-cell"><span class="caps">SD Free</span><span class="telem-val" id="tSd">-- MB</span></div>
+  <div class="telem-cell"><span class="caps">Decoded</span><span class="telem-val" id="tFrames">0</span></div>
+  <div class="telem-cell"><span class="caps">LBR1 Seq</span><span class="telem-val" id="tShm">0</span></div>
+  <div class="telem-cell"><span class="caps">NDI / VCam</span><span class="telem-val" id="tOut">IDLE</span></div>
+</section>
+
+<main class="workspace">
+  <div class="stage-col">
+    <div class="monitor-shell" id="monitorShell">
+      <img id="preview" alt="Live camera preview" src="/snapshot.png">
+      <canvas id="overlay"></canvas>
+      <div class="hud-corners mono">
+        <span class="hud-badge" id="hudLeft">STBY · 1920x1080</span>
+        <span class="hud-badge" id="hudRight">00:00:00</span>
+      </div>
+    </div>
+
+    <div class="transport-bar">
+      <div class="row">
+        <button id="btnRecord" class="primary">Record</button>
+        <button id="btnReplay" title="Ctrl+Shift+R">Save Replay</button>
+        <button id="btnCenter" title="Space">Center Gimbal</button>
+        <button id="btnTrackToggle">DeepTrack: OFF</button>
+      </div>
+      <div class="row mono">
+        <span class="caps">Lens</span>
+        <button id="btnWide" class="active">Wide</button>
+        <button id="btnTele">Tele</button>
+        <span id="zoomReadout">1.0x</span>
+        <input type="range" id="zoomSlider" min="1.0" max="5.0" step="0.1" value="1.0" style="width:120px">
+      </div>
+    </div>
+
+    <div class="panel adv-only">
+      <div class="panel-hdr">
+        <span class="caps">Camera Clips &amp; Diagnostics</span>
+        <div class="row">
+          <button id="btnRefreshClips">Refresh Clips</button>
+        </div>
+      </div>
+      <div class="clips-list mono" id="clipsList">
+        <div class="clip-row"><span>Click Refresh Clips to query UCD2 file list (cmd 38)</span></div>
+      </div>
+      <pre class="diag-box mono" id="diagBox" style="display:none"></pre>
+    </div>
+  </div>
+
+  <aside class="rail-col">
+    <div class="panel">
+      <div class="panel-hdr">
+        <span class="caps">Gimbal Control</span>
+        <span class="mono" id="gimbalAngles">Y 0.0 · P 0.0 · R 0.0</span>
+      </div>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div class="dpad">
+          <div></div>
+          <button class="jog" data-ud="1" data-lr="0" title="Pitch Up">▲</button>
+          <div></div>
+          <button class="jog" data-ud="0" data-lr="-1" title="Yaw Left">◀</button>
+          <button id="btnCenterPad" title="Center">●</button>
+          <button class="jog" data-ud="0" data-lr="1" title="Yaw Right">▶</button>
+          <div></div>
+          <button class="jog" data-ud="-1" data-lr="0" title="Pitch Down">▼</button>
+          <div></div>
+        </div>
+        <div style="flex:1 1 150px;display:flex;flex-direction:column;gap:8px">
+          <label class="field">
+            <span class="caps">Jog Speed (<span id="speedReadout">25</span> deg/s)</span>
+            <input type="range" id="jogSpeed" min="5" max="90" step="5" value="25">
+          </label>
+          <div class="caps">Composition Anchor</div>
+          <div class="anchor-grid" id="anchorGrid">
+            <button data-anchor="0">TL</button><button data-anchor="1">TC</button><button data-anchor="2">TR</button>
+            <button data-anchor="3">ML</button><button data-anchor="4" class="active">MC</button><button data-anchor="5">MR</button>
+            <button data-anchor="6">BL</button><button data-anchor="7">BC</button><button data-anchor="8">BR</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-hdr">
+        <span class="caps">PTZ Presets (Ctrl+1..6)</span>
+        <span class="caps">Shift+Click saves</span>
+      </div>
+      <div class="preset-grid" id="presetGrid"></div>
+    </div>
+
+    <div class="panel adv-only">
+      <div class="panel-hdr">
+        <span class="caps">A-B Patrol Runner</span>
+        <span class="mono" id="patrolStatus">IDLE</span>
+      </div>
+      <div class="row">
+        <label class="field"><span class="caps">Slot A</span><input type="number" id="patrolA" min="1" max="6" value="1"></label>
+        <label class="field"><span class="caps">Slot B</span><input type="number" id="patrolB" min="1" max="6" value="2"></label>
+        <label class="field"><span class="caps">Dwell (s)</span><input type="number" id="patrolDwell" min="1" max="60" value="4"></label>
+        <label class="field"><span class="caps">Speed</span><input type="number" id="patrolSpeed" min="2" max="90" value="20"></label>
+      </div>
+      <div class="row">
+        <button id="btnPatrolStart" class="primary grow">Start Patrol</button>
+        <button id="btnPatrolStop">Stop</button>
+      </div>
+    </div>
+
+    <div class="panel adv-only">
+      <div class="panel-hdr">
+        <span class="caps">Image &amp; Exposure</span>
+        <button id="btnApplyImage">Apply</button>
+      </div>
+      <div class="row">
+        <label class="field">
+          <span class="caps">Exposure</span>
+          <select id="imgAeMode"><option value="0">Auto</option><option value="1">Manual</option><option value="2">Shutter Pri</option></select>
+        </label>
+        <label class="field">
+          <span class="caps">WB (K)</span>
+          <input type="number" id="imgWb" min="2400" max="8000" step="100" value="5500">
+        </label>
+        <label class="field">
+          <span class="caps">EV</span>
+          <input type="number" id="imgEv" min="-2.0" max="2.0" step="0.5" value="0.0">
+        </label>
+      </div>
+      <div class="row">
+        <label class="field"><span class="caps">Contrast</span><input type="range" id="imgContrast" min="0" max="100" value="50"></label>
+        <label class="field"><span class="caps">Saturation</span><input type="range" id="imgSat" min="0" max="100" value="50"></label>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<div class="toast mono" id="toast"></div>
+
+<script>
+(function () {
+  const qs = (s) => document.querySelector(s);
+  const qsa = (s) => Array.from(document.querySelectorAll(s));
+  let state = { tracking: false, recording: false, isTele: false, zoom: 1.0, box: null };
+
+  function showToast(msg) {
+    const el = qs("#toast");
+    el.textContent = msg;
+    el.style.display = "block";
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.display = "none"; }, 2200);
+  }
+
+  async function api(path, body) {
+    const opts = body !== undefined
+      ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+      : { method: "GET" };
+    const r = await fetch(path, opts);
+    const txt = await r.text();
+    try { return JSON.parse(txt); } catch (_) { return { ok: r.ok, raw: txt }; }
+  }
+
+  // Theme & Layout persistence
+  qsa("[data-set-theme]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const th = btn.dataset.setTheme;
+      document.documentElement.dataset.theme = th;
+      qsa("[data-set-theme]").forEach((b) => b.classList.toggle("active", b === btn));
+      localStorage.setItem("lb.theme", th);
+    });
+  });
+  qsa("[data-set-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ly = btn.dataset.setLayout;
+      document.documentElement.dataset.layout = ly;
+      qsa("[data-set-layout]").forEach((b) => b.classList.toggle("active", b === btn));
+      localStorage.setItem("lb.layout", ly);
+    });
+  });
+
+  // Presets 1..6
+  const presetGrid = qs("#presetGrid");
+  for (let i = 1; i <= 6; i++) {
+    const b = document.createElement("button");
+    b.className = "preset-btn";
+    b.innerHTML = `<span class="mono">P${i}</span><small>Slot ${i}</small>`;
+    b.addEventListener("click", async (ev) => {
+      if (ev.shiftKey) {
+        await api(`/api/preset/${i}/save`, {});
+        showToast(`Saved Preset ${i}`);
+      } else {
+        await api(`/api/preset/${i}`, {});
+        showToast(`Recalled Preset ${i}`);
+      }
+    });
+    presetGrid.appendChild(b);
+  }
+
+  // Gimbal jog & center
+  qsa(".jog").forEach((btn) => {
+    const sendJog = (mul) => {
+      const sp = Number(qs("#jogSpeed").value) * mul;
+      api("/api/gimbal", {
+        action: "stick",
+        upDown: Number(btn.dataset.ud) * sp,
+        leftRight: Number(btn.dataset.lr) * sp
+      });
+    };
+    btn.addEventListener("mousedown", () => sendJog(1));
+    btn.addEventListener("mouseup", () => sendJog(0));
+    btn.addEventListener("mouseleave", () => sendJog(0));
+  });
+  qs("#jogSpeed").addEventListener("input", (e) => { qs("#speedReadout").textContent = e.target.value; });
+  qs("#btnCenter").addEventListener("click", () => { api("/api/gimbal", { action: "center" }); showToast("Gimbal centered"); });
+  qs("#btnCenterPad").addEventListener("click", () => { api("/api/gimbal", { action: "center" }); showToast("Gimbal centered"); });
+  qs("#btnWake").addEventListener("click", () => { api("/api/gimbal", { action: "wake" }); showToast("Wake signal sent"); });
+
+  // Zoom & lens
+  function pushZoom(z) {
+    state.zoom = Number(z);
+    qs("#zoomReadout").textContent = state.zoom.toFixed(1) + "x";
+    api("/api/zoom", { zoom: state.zoom, isTele: state.isTele });
+  }
+  qs("#zoomSlider").addEventListener("input", (e) => pushZoom(e.target.value));
+  qs("#btnWide").addEventListener("click", () => {
+    state.isTele = false;
+    qs("#btnWide").classList.add("active");
+    qs("#btnTele").classList.remove("active");
+    pushZoom(qs("#zoomSlider").value);
+  });
+  qs("#btnTele").addEventListener("click", () => {
+    state.isTele = true;
+    qs("#btnTele").classList.add("active");
+    qs("#btnWide").classList.remove("active");
+    pushZoom(qs("#zoomSlider").value);
+  });
+
+  // Tracking overlay click + anchor
+  qs("#btnTrackToggle").addEventListener("click", async () => {
+    state.tracking = !state.tracking;
+    await api("/api/tracking", { enabled: state.tracking });
+    showToast(state.tracking ? "DeepTrack enabled" : "DeepTrack stopped");
+  });
+  qsa("#anchorGrid button").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      qsa("#anchorGrid button").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      await api("/api/tracking", { enabled: true, anchor: Number(btn.dataset.anchor) });
+      showToast(`Anchor #${btn.dataset.anchor}`);
+    });
+  });
+  qs("#overlay").addEventListener("click", async (ev) => {
+    const rect = ev.target.getBoundingClientRect();
+    const nx = (ev.clientX - rect.left) / rect.width;
+    const ny = (ev.clientY - rect.top) / rect.height;
+    await api("/api/tracking", { enabled: true, clickX: nx, clickY: ny });
+    showToast(`Track @ (${nx.toFixed(2)}, ${ny.toFixed(2)})`);
+  });
+
+  // Record & Replay
+  qs("#btnRecord").addEventListener("click", async () => {
+    state.recording = !state.recording;
+    await api("/api/record", { active: state.recording });
+    showToast(state.recording ? "Recording started" : "Recording stopped");
+  });
+  qs("#btnReplay").addEventListener("click", async () => {
+    const res = await api("/api/replay/save", { seconds: 30 });
+    showToast(res.path ? `Saved ${res.path}` : "Replay saved");
+  });
+
+  // Patrol
+  qs("#btnPatrolStart").addEventListener("click", () => {
+    api("/api/patrol", {
+      active: true,
+      slotA: Number(qs("#patrolA").value),
+      slotB: Number(qs("#patrolB").value),
+      dwellSec: Number(qs("#patrolDwell").value),
+      speed: Number(qs("#patrolSpeed").value)
+    });
+    showToast("Patrol started");
+  });
+  qs("#btnPatrolStop").addEventListener("click", () => {
+    api("/api/patrol", { active: false });
+    showToast("Patrol stopped");
+  });
+
+  // Image settings
+  qs("#btnApplyImage").addEventListener("click", () => {
+    api("/api/image", {
+      aeMode: Number(qs("#imgAeMode").value),
+      wbKelvin: Number(qs("#imgWb").value),
+      ev: Number(qs("#imgEv").value),
+      contrast: Number(qs("#imgContrast").value),
+      saturation: Number(qs("#imgSat").value)
+    });
+    showToast("Image settings sent");
+  });
+
+  // Clips, Diagnostics & Shutdown
+  qs("#btnRefreshClips").addEventListener("click", async () => {
+    const res = await api("/api/clips");
+    const box = qs("#clipsList");
+    const items = Array.isArray(res.clips) ? res.clips : [];
+    box.innerHTML = items.length
+      ? items.map((c) => `<div class="clip-row"><span>${c.name || c.uri}</span><span>${c.durationSec || 0}s</span></div>`).join("")
+      : `<div class="clip-row"><span>${items.length} clips reported</span></div>`;
+  });
+  qs("#btnDiag").addEventListener("click", async () => {
+    const box = qs("#diagBox");
+    if (box.style.display === "none") {
+      const r = await fetch("/api/diagnostics");
+      box.textContent = await r.text();
+      box.style.display = "block";
+    } else {
+      box.style.display = "none";
+    }
+  });
+  qs("#btnShutdown").addEventListener("click", async () => {
+    await api("/api/shutdown", {});
+    showToast("Clean StopLive shutdown requested");
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener("keydown", (ev) => {
+    const tag = (ev.target && ev.target.tagName) || "";
+    if (tag === "INPUT" || tag === "SELECT") return;
+    if (ev.ctrlKey && ev.key >= "1" && ev.key <= "6") {
+      ev.preventDefault();
+      api(`/api/preset/${ev.key}`, {});
+      showToast(`Preset ${ev.key}`);
+    } else if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === "r") {
+      ev.preventDefault();
+      qs("#btnReplay").click();
+    } else if (ev.code === "Space") {
+      ev.preventDefault();
+      qs("#btnCenter").click();
+    }
+  });
+
+  // Canvas overlay draw + snapshot polling fallback
+  function drawOverlay() {
+    const c = qs("#overlay");
+    const ctx = c.getContext("2d");
+    if (c.width !== c.clientWidth || c.height !== c.clientHeight) {
+      c.width = c.clientWidth || 640;
+      c.height = c.clientHeight || 360;
+    }
+    ctx.clearRect(0, 0, c.width, c.height);
+    if (state.box && state.box.w > 0) {
+      ctx.strokeStyle = "#e8661a";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(state.box.x * c.width, state.box.y * c.height, state.box.w * c.width, state.box.h * c.height);
+    }
+  }
+
+  async function pollStatus() {
+    try {
+      const st = await api("/api/status");
+      qs("#connSubtitle").textContent = `${st.cameraIp || "192.168.42.1"}:${st.port || 6666} // ${st.shmName || "LBR1"}`;
+      qs("#tLink").innerHTML = `<span class="dot-live ${st.connected ? "ok" : ""}"></span>${st.connected ? "LIVE" : "WAIT"}`;
+      qs("#tBat").textContent = `${st.batteryPct ?? "--"}%`;
+      qs("#tTemp").textContent = `${st.tempC ?? "--"} C`;
+      qs("#tSd").textContent = `${st.sdFreeMb ?? "--"} MB`;
+      qs("#tFrames").textContent = `${st.framesDecoded ?? 0}`;
+      qs("#tShm").textContent = `${st.shmWriteSeq ?? 0}`;
+      qs("#tOut").textContent = st.ndiTally ? "NDI PGM" : (st.parked ? "PARKED" : "SHM");
+      qs("#hudLeft").textContent = `${st.recording ? "REC" : "STBY"} · ${st.width || 1920}x${st.height || 1080}`;
+      qs("#hudRight").textContent = `${st.fps || 0} FPS`;
+      qs("#gimbalAngles").textContent = `Y ${st.yaw ?? 0} · P ${st.pitch ?? 0} · R ${st.roll ?? 0}`;
+      qs("#btnTrackToggle").textContent = `DeepTrack: ${st.tracking ? "ON" : "OFF"}`;
+      qs("#btnTrackToggle").classList.toggle("active", !!st.tracking);
+      qs("#patrolStatus").textContent = st.patrolActive ? "ACTIVE" : "IDLE";
+      state.tracking = !!st.tracking;
+      state.recording = !!st.recording;
+      state.box = st.trackBox || null;
+      drawOverlay();
+    } catch (_) {}
+  }
+
+  function refreshPreview() {
+    qs("#preview").src = `/snapshot.png?t=${Date.now()}`;
+  }
+
+  setInterval(pollStatus, 800);
+  setInterval(refreshPreview, 200);
+  pollStatus();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,51 @@
+package luna.daemon
+
+import std.strings.*
+import luna.proto.*
+import luna.platform.*
+
+private fun assertTrue(err: &mut Out, cond: Bool, msg: &Bytes) {
+  if (!cond) {
+    err.println(msg)
+    var zero = 0u64
+    val _ = 1u64 / zero
+  }
+}
+
+fun main(io: Io) {
+  var err = io.err
+  var out = io.out
+
+  // 1. Parse HTTP POST request with Content-Length
+  val rawReq = b"POST /api/preset/3/save HTTP/1.1\r\nHost: 127.0.0.1:8421\r\nContent-Length: 2\r\n\r\n{}"
+  val parsed = parseHttpRequest(rawReq)
+  assertTrue(err, parsed != null, b"parseHttpRequest failed")
+  if (parsed != null) {
+    assertTrue(err, parsed.method == "POST", b"method mismatch")
+    assertTrue(err, parsed.path == "/api/preset/3/save", b"path mismatch")
+    val pm = matchPresetRoute(parsed.path)
+    assertTrue(err, pm.matched && pm.slot == 3u32 && pm.isSave, b"preset route mismatch")
+  }
+
+  // 2. Test Engine start/handleHttp/shutdown under pure model
+  var seq = seqNew()
+  val cfg = defaultDaemonConfig()
+  var eng = engineStart(seq, cfg)
+
+  val statusResp = eng.handleHttp(seq, HttpRequest("GET", "/api/status", "", Bytes()))
+  assertTrue(err, statusResp.statusCode == 200u32, b"/api/status failed")
+
+  val snapResp = eng.handleHttp(seq, HttpRequest("GET", "/snapshot.png", "", Bytes()))
+  assertTrue(err, snapResp.statusCode == 200u32 && snapResp.body.len > 8u64, b"/snapshot.png empty")
+  assertTrue(err, snapResp.body[0u64] == 0x89u8, b"/snapshot.png missing PNG magic")
+
+  val presetSave = eng.handleHttp(seq, HttpRequest("POST", "/api/preset/1/save", "", b"{}"))
+  assertTrue(err, presetSave.statusCode == 200u32, b"/api/preset/1/save failed")
+
+  val replayResp = eng.handleHttp(seq, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
+  assertTrue(err, replayResp.statusCode == 200u32, b"/api/replay/save failed")
+
+  eng.shutdown(seq)
+  assertTrue(err, eng.metrics.shutdownRequested, b"shutdown flag not set")
+  out.println(b"integration_tests: ok")
+}
