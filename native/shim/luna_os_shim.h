@@ -15,6 +15,7 @@ uint64_t luna_proc_close_stdin(uint64_t seq, uint64_t h);
 uint64_t luna_proc_read(uint64_t seq, uint64_t h, uint8_t *buf, uint64_t len, uint64_t timeout_ms);
 uint64_t luna_proc_wait(uint64_t seq, uint64_t h, uint64_t kill_first);
 uint64_t luna_proc_find_ffmpeg(uint64_t seq, uint8_t *out_buf, uint64_t cap);
+uint64_t luna_proc_find_vt_decoder(uint64_t seq, uint8_t *out_buf, uint64_t cap);
 
 /* Interface-pinned TCP & adapter discovery */
 uint64_t luna_net_list_adapters(uint64_t seq, uint8_t *out_buf, uint64_t cap);

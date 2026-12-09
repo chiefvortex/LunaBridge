@@ -513,7 +513,9 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, req: &HttpRequest): Htt
     sum.append(b"% connected=")
     sum.append(if (this.link.connected) { b"true" } else { b"false" })
     val sumStr = String.fromUtf8(sum) ?: ""
-    val decStr = if (this.decoder.activeFfmpeg) { "ffmpeg" } else { "stub" }
+    val decStr = if (this.decoder.activeVt) { "videotoolbox" }
+      else if (this.decoder.activeFfmpeg) { "ffmpeg" }
+      else { "stub" }
     val camIp = this.config.cameraIp.share()
     val rep = formatDiagnosticsReport(
       seq,

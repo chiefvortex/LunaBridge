@@ -307,6 +307,51 @@ uint64_t luna_proc_find_ffmpeg(uint64_t seq, uint8_t *out_buf, uint64_t cap) {
   return 0;
 }
 
+uint64_t luna_proc_find_vt_decoder(uint64_t seq, uint8_t *out_buf, uint64_t cap) {
+  (void)seq;
+#ifdef __APPLE__
+  if (!out_buf || cap == 0) return 0;
+  const char *env_vt = getenv("LUNABRIDGE_VT_DECODER");
+  if (env_vt && env_vt[0] != '\0' && access(env_vt, X_OK) == 0) {
+    size_t n = strlen(env_vt);
+    if (n <= (size_t)cap) { memcpy(out_buf, env_vt, n); return (uint64_t)n; }
+  }
+  const char *cands[] = {
+    "./build/luna-vt-decode",
+    "/usr/local/bin/luna-vt-decode",
+    "/opt/homebrew/bin/luna-vt-decode"
+  };
+  for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+    if (access(cands[i], X_OK) == 0) {
+      size_t n = strlen(cands[i]);
+      if (n <= (size_t)cap) { memcpy(out_buf, cands[i], n); return (uint64_t)n; }
+    }
+  }
+  const char *path = getenv("PATH");
+  if (path) {
+    char copy[4096];
+    strncpy(copy, path, sizeof(copy) - 1);
+    copy[sizeof(copy) - 1] = '\0';
+    for (char *tok = copy; tok && *tok;) {
+      char *colon = strchr(tok, ':');
+      if (colon) *colon = '\0';
+      char full[1024];
+      snprintf(full, sizeof(full), "%s/luna-vt-decode", tok);
+      if (access(full, X_OK) == 0) {
+        size_t n = strlen(full);
+        if (n <= (size_t)cap) { memcpy(out_buf, full, n); return (uint64_t)n; }
+      }
+      if (!colon) break;
+      tok = colon + 1;
+    }
+  }
+#else
+  (void)out_buf;
+  (void)cap;
+#endif
+  return 0;
+}
+
 /* ---- Network Adapters & Interface-Pinned TCP ----------------------------------------- */
 
 uint64_t luna_net_list_adapters(uint64_t seq, uint8_t *out_buf, uint64_t cap) {

@@ -2,12 +2,16 @@ package luna.platform
 
 import luna.proto.*
 
-// Real ffmpeg subprocess HEVC Annex-B -> NV12 pipe decoder + deterministic --decoder=stub fallback.
+// Real H.265 Annex-B -> NV12 decoders:
+// 1. Native macOS VideoToolbox (`luna-vt-decode --framed <w> <h>`) on macOS (zero dependencies)
+// 2. Real ffmpeg subprocess pipe (`ffmpeg -f hevc ... -pix_fmt nv12`) on Linux / macOS
+// 3. Deterministic `--decoder=stub` animated NV12 generator for CI/testing
 
-enum DecoderMode { DecoderAuto, DecoderFfmpeg, DecoderStub }
+enum DecoderMode { DecoderAuto, DecoderVt, DecoderFfmpeg, DecoderStub }
 
 data FfmpegDecoder(
   val mode: DecoderMode,
+  val activeVt: Bool,
   val activeFfmpeg: Bool,
   val procHandle: U64,
   val width: U32,
@@ -18,28 +22,51 @@ data FfmpegDecoder(
   val vfChain: String
 )
 
+private fun fmtU32Str(v: U32): String {
+  var b = Bytes()
+  strFmtU64(b, v.toU64())
+  String.fromUtf8(b) ?: "1280"
+}
+
 fun decoderStart(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOptions): FfmpegDecoder {
   val w = if (opts.targetWidth > 0u32) { opts.targetWidth } else { 1280u32 }
   val h = if (opts.targetHeight > 0u32) { opts.targetHeight } else { 720u32 }
   val fb = nv12FrameBytes(w.toU64(), h.toU64())
   val vf = opts.buildVfChain()
 
-  var useFfmpeg = false
-  var ffPath = ""
+  // Prefer native macOS VideoToolbox when available and allowed
+  var tryVt = false
+  var tryFfmpeg = false
   when (mode) {
-    DecoderMode.DecoderStub -> { useFfmpeg = false }
-    DecoderMode.DecoderFfmpeg -> {
-      ffPath = findFfmpegPath(seq)
-      useFfmpeg = ffPath.utf8.len > 0u64
-    }
-    DecoderMode.DecoderAuto -> {
-      ffPath = findFfmpegPath(seq)
-      useFfmpeg = ffPath.utf8.len > 0u64
+    DecoderMode.DecoderStub -> {}
+    DecoderMode.DecoderVt -> { tryVt = true }
+    DecoderMode.DecoderFfmpeg -> { tryFfmpeg = true }
+    DecoderMode.DecoderAuto -> { tryVt = true; tryFfmpeg = true }
+  }
+
+  if (tryVt && luna_os_kind(seq.next()) == OS_MACOS) {
+    val vtPath = findVtDecoderPath(seq)
+    if (vtPath.utf8.len > 0u64) {
+      var vtArgs = Buf<String>()
+      vtArgs.push("--framed")
+      vtArgs.push(fmtU32Str(w))
+      vtArgs.push(fmtU32Str(h))
+      val hVt = luna_proc_spawn(seq.next(), vtPath.utf8, packArgsNul(vtArgs))
+      if (hVt != 0u64) {
+        return FfmpegDecoder(mode, true, false, hVt, w, h, fb, 0u64, vtPath, vf)
+      }
     }
   }
 
+  var ffPath = ""
+  var useFfmpeg = false
+  if (tryFfmpeg) {
+    ffPath = findFfmpegPath(seq)
+    useFfmpeg = ffPath.utf8.len > 0u64
+  }
+
   if (!useFfmpeg) {
-    return FfmpegDecoder(mode, false, 0u64, w, h, fb, 0u64, ffPath, vf)
+    return FfmpegDecoder(mode, false, false, 0u64, w, h, fb, 0u64, ffPath, vf)
   }
 
   var args = Buf<String>()
@@ -62,9 +89,9 @@ fun decoderStart(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOption
 
   val handle = luna_proc_spawn(seq.next(), ffPath.utf8, packArgsNul(args))
   if (handle == 0u64) {
-    return FfmpegDecoder(mode, false, 0u64, w, h, fb, 0u64, ffPath, vf)
+    return FfmpegDecoder(mode, false, false, 0u64, w, h, fb, 0u64, ffPath, vf)
   }
-  FfmpegDecoder(mode, true, handle, w, h, fb, 0u64, ffPath, vf)
+  FfmpegDecoder(mode, false, true, handle, w, h, fb, 0u64, ffPath, vf)
 }
 
 // Generate a colorful animated NV12 test frame (never triggers ParkedFrameDetector!) for stub mode.
@@ -74,7 +101,6 @@ fun generateStubNv12Frame(w: U32, h: U32, tick: U64): Bytes {
   val wu = w.toU64()
   val hu = h.toU64()
   val shift = (tick *% 7u64) % wu
-  // Fill Y plane with a diagonal gradient + moving bright bar so luma spread > 150
   for (y in 0u64 until hu) {
     val row = y *% wu
     val rowVal = ((y *% 180u64) / hu +% 24u64).truncU8()
@@ -83,7 +109,6 @@ fun generateStubNv12Frame(w: U32, h: U32, tick: U64): Bytes {
       out[row +% x] = bar
     }
   }
-  // Fill UV plane with non-neutral chroma (U=90, V=200 bands) so chroma deviation > 40
   val uvStart = wu *% hu
   val halfH = hu / 2u64
   for (y in 0u64 until halfH) {
@@ -100,20 +125,28 @@ fun generateStubNv12Frame(w: U32, h: U32, tick: U64): Bytes {
   out
 }
 
-// Feed one HEVC access unit; returns decoded NV12 frame if available.
-fun FfmpegDecoder.decodeAccessUnit(&mut this, seq: &mut SeqGen, au: &Bytes): Bytes? {
-  if (!this.activeFfmpeg) {
-    val nextTick = this.stubCounter +% 1u64
-    this = this.copy(stubCounter = nextTick)
-    return generateStubNv12Frame(this.width, this.height, nextTick)
+private fun procWriteAll(seq: &mut SeqGen, handle: U64, src: &Bytes): Bool {
+  var sent = 0u64
+  var retries = 0u32
+  while (sent < src.len && retries < 40u32) decreases (src.len - sent + 40u64 - retries.toU64()) {
+    val wn = luna_proc_write(seq.next(), handle, src.sub(sent, src.len - sent))
+    if (wn == SHIM_ERR || wn == 0u64) { return false }
+    if (wn == SHIM_AGAIN) {
+      retries = retries + 1u32
+      var ign = luna_sleep_ms(seq.next(), 2u64)
+    } else {
+      sent = sent + wn
+    }
   }
-  val wn = luna_proc_write(seq.next(), this.procHandle, au)
-  if (wn == SHIM_ERR) { return null }
-  var frame = Bytes.zeros(this.frameBytes)
+  sent == src.len
+}
+
+private fun procReadExact(seq: &mut SeqGen, handle: U64, need: U64, maxRetries: U32): Bytes? {
+  var buf = Bytes.zeros(need)
   var got = 0u64
   var retries = 0u32
-  while (got < this.frameBytes && retries < 8u32) decreases (8u32 - retries) {
-    val n = luna_proc_read(seq.next(), this.procHandle, frame.sub(got, this.frameBytes - got), 15u64)
+  while (got < need && retries < maxRetries) decreases (need - got + maxRetries.toU64() - retries.toU64()) {
+    val n = luna_proc_read(seq.next(), handle, buf.sub(got, need - got), 10u64)
     if (n == SHIM_AGAIN) {
       retries = retries + 1u32
     } else if (n == 0u64 || n == SHIM_ERR) {
@@ -122,13 +155,41 @@ fun FfmpegDecoder.decodeAccessUnit(&mut this, seq: &mut SeqGen, au: &Bytes): Byt
       got = got + n
     }
   }
-  if (got < this.frameBytes) { return null }
-  frame
+  if (got < need) { return null }
+  buf
+}
+
+// Feed one HEVC access unit; returns decoded NV12 frame if available.
+fun FfmpegDecoder.decodeAccessUnit(&mut this, seq: &mut SeqGen, au: &Bytes): Bytes? {
+  if (this.activeVt && this.procHandle != 0u64) {
+    var hdr = Bytes.zeros(4u64)
+    val l = au.len
+    hdr[0u64] = ((l >> 24) & 0xFFu64).truncU8()
+    hdr[1u64] = ((l >> 16) & 0xFFu64).truncU8()
+    hdr[2u64] = ((l >> 8) & 0xFFu64).truncU8()
+    hdr[3u64] = (l & 0xFFu64).truncU8()
+    if (!procWriteAll(seq, this.procHandle, hdr)) { return null }
+    if (!procWriteAll(seq, this.procHandle, au)) { return null }
+
+    val rh = procReadExact(seq, this.procHandle, 4u64, 60u32) ?: return null
+    val rLen = (rh[0u64].toU64() << 24) | (rh[1u64].toU64() << 16) | (rh[2u64].toU64() << 8) | rh[3u64].toU64()
+    if (rLen == 0u64 || rLen > 8388608u64) { return null }
+    return procReadExact(seq, this.procHandle, rLen, 120u32)
+  }
+
+  if (!this.activeFfmpeg) {
+    val nextTick = this.stubCounter +% 1u64
+    this = this.copy(stubCounter = nextTick)
+    return generateStubNv12Frame(this.width, this.height, nextTick)
+  }
+
+  if (!procWriteAll(seq, this.procHandle, au)) { return null }
+  procReadExact(seq, this.procHandle, this.frameBytes, 80u32)
 }
 
 fun FfmpegDecoder.stop(&mut this, seq: &mut SeqGen) {
-  if (this.activeFfmpeg && this.procHandle != 0u64) {
+  if ((this.activeVt || this.activeFfmpeg) && this.procHandle != 0u64) {
     val _ = luna_proc_wait(seq.next(), this.procHandle, 1u64)
-    this = this.copy(activeFfmpeg = false, procHandle = 0u64)
+    this = this.copy(activeVt = false, activeFfmpeg = false, procHandle = 0u64)
   }
 }

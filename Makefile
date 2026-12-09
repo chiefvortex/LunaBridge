@@ -7,7 +7,7 @@ SHIM_C := native/shim/luna_os_shim.c
 BUILD_DIR := build
 CLEVER_TARGETS ?= $(HOME)/.clever/toolchains/current/lib/targets
 
-.PHONY: all build prove test ble-macos vcam-macos check-linux-c11 install-macos install-linux clean
+.PHONY: all build prove test ble-macos vt-macos vcam-macos check-linux-c11 install-macos install-linux clean
 
 all: build
 
@@ -32,6 +32,10 @@ $(BUILD_DIR)/lunabridge-ctl: cmd/ctl/main.clvr packages/luna-daemon/src/ctl_cli.
 ble-macos:
 	@mkdir -p $(BUILD_DIR)
 	$(SWIFTC) native/ble-macos/LunaBleHelper.swift -o $(BUILD_DIR)/luna-ble-macos
+
+vt-macos:
+	@mkdir -p $(BUILD_DIR)
+	$(SWIFTC) -O native/macos-decode/LunaVtDecoder.swift -o $(BUILD_DIR)/luna-vt-decode
 
 vcam-macos:
 	@mkdir -p $(BUILD_DIR)
@@ -60,7 +64,7 @@ check-linux-c11:
 		-isystem $(CLEVER_TARGETS)/clang/include \
 		-c $(SHIM_C) -o $(BUILD_DIR)/check-shim-arm64.o
 
-install-macos: build ble-macos
+install-macos: build ble-macos vt-macos
 	bash packaging/macos/install.sh
 
 install-linux: build

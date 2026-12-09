@@ -16,6 +16,9 @@ sudo install -m 755 "$REPO_ROOT/build/lunabridge-mock" "$PREFIX/bin/lunabridge-m
 if [ -f "$REPO_ROOT/build/luna-ble-macos" ]; then
   sudo install -m 755 "$REPO_ROOT/build/luna-ble-macos" "$PREFIX/bin/luna-ble-macos"
 fi
+if [ -f "$REPO_ROOT/build/luna-vt-decode" ]; then
+  sudo install -m 755 "$REPO_ROOT/build/luna-vt-decode" "$PREFIX/bin/luna-vt-decode"
+fi
 sudo install -m 644 "$REPO_ROOT/webui/index.html" "$SHARE_DIR/index.html"
 
 mkdir -p "$LAUNCH_AGENTS"

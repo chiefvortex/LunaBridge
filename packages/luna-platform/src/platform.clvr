@@ -37,6 +37,7 @@ pure extern fun luna_proc_close_stdin(seq: U64, h: U64): U64 models m0_2
 pure extern fun luna_proc_read(seq: U64, h: U64, buf: &mut Bytes, timeoutMs: U64): U64 models m0_hbmt
 pure extern fun luna_proc_wait(seq: U64, h: U64, killFirst: U64): U64 models m0_3
 pure extern fun luna_proc_find_ffmpeg(seq: U64, out: &mut Bytes): U64 models m0_bm
+pure extern fun luna_proc_find_vt_decoder(seq: U64, out: &mut Bytes): U64 models m0_bm
 
 // Network adapters & interface-pinned TCP
 pure extern fun luna_net_list_adapters(seq: U64, out: &mut Bytes): U64 models m0_bm
@@ -84,6 +85,15 @@ fun seqNew(): SeqGen = SeqGen(1u64)
 fun findFfmpegPath(seq: &mut SeqGen): String {
   var buf = Bytes.zeros(512u64)
   val n = luna_proc_find_ffmpeg(seq.next(), buf)
+  if (n == 0u64 || n > buf.len) { return "" }
+  var out = Bytes()
+  out.append(buf.sub(0u64, n))
+  String.fromUtf8(out) ?: ""
+}
+
+fun findVtDecoderPath(seq: &mut SeqGen): String {
+  var buf = Bytes.zeros(512u64)
+  val n = luna_proc_find_vt_decoder(seq.next(), buf)
   if (n == 0u64 || n > buf.len) { return "" }
   var out = Bytes()
   out.append(buf.sub(0u64, n))
