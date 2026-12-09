@@ -232,6 +232,11 @@ fun parseRecordActiveJson(body: &Bytes): Bool {
   when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "active", false) }
 }
 
+fun parseRefocusRestartJson(body: &Bytes): Bool {
+  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
+  when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "restartLive", false) }
+}
+
 fun parseReplaySecondsJson(body: &Bytes): U64 {
   val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
   when (pr) { is Err -> 15u64; is Ok -> jsonOptU32(pr.value.share(), "seconds", 15u32).toU64() }

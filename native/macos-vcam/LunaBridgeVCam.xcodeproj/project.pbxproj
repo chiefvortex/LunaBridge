@@ -21,6 +21,7 @@
 		A10000120000000000000012 /* StageWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000160000000000000016 /* StageWindowView.swift */; };
 		A10000130000000000000013 /* LunaBridgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000170000000000000017 /* LunaBridgeApp.swift */; };
 		A10000140000000000000014 /* RingReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000003 /* RingReader.swift */; };
+		A10000170000000000000017 /* MjpegStreamServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000200000000000000020 /* MjpegStreamServer.swift */; };
 		A10000150000000000000015 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000180000000000000018 /* Metal.framework */; };
 		A10000160000000000000016 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000190000000000000019 /* MetalKit.framework */; };
 /* End PBXBuildFile section */
@@ -66,6 +67,7 @@
 		B10000150000000000000015 /* MenuBarPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarPopoverView.swift; sourceTree = "<group>"; };
 		B10000160000000000000016 /* StageWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StageWindowView.swift; sourceTree = "<group>"; };
 		B10000170000000000000017 /* LunaBridgeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LunaBridgeApp.swift; sourceTree = "<group>"; };
+		B10000200000000000000020 /* MjpegStreamServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MjpegStreamServer.swift; sourceTree = "<group>"; };
 		B10000180000000000000018 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		B10000190000000000000019 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
 		C10000010000000000000001 /* LunaBridge Virtual Camera.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "LunaBridge Virtual Camera.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -142,6 +144,7 @@
 				B10000150000000000000015 /* MenuBarPopoverView.swift */,
 				B10000160000000000000016 /* StageWindowView.swift */,
 				B10000170000000000000017 /* LunaBridgeApp.swift */,
+				B10000200000000000000020 /* MjpegStreamServer.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -223,6 +226,7 @@
 				A10000120000000000000012 /* StageWindowView.swift in Sources */,
 				A10000130000000000000013 /* LunaBridgeApp.swift in Sources */,
 				A10000140000000000000014 /* RingReader.swift in Sources */,
+				A10000170000000000000017 /* MjpegStreamServer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

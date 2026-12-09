@@ -445,7 +445,30 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     val nextImg = parseImageJson(req.body, this.link.image)
     var link = this.link
     val m = this.metrics
-    val _i = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, imageSettingsSetBody(nextImg, FUNCTION_MODE_VIDEO, false))
+    val _i = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, imageSettingsSetBody(nextImg, FUNCTION_MODE_VIDEO, true))
+    val _rb = link.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, imageSettingsGetBody(FUNCTION_MODE_VIDEO))
+    this.setState(link.copy(image = nextImg), m)
+    return httpJsonOk(b"{\"ok\":true}")
+  }
+
+  if (req.method == "POST" && req.path == "/api/refocus") {
+    val restartLive = parseRefocusRestartJson(req.body)
+    var link = this.link
+    val m = this.metrics
+    val nextImg = link.image.copy(afMode = 3i32, metering = 1i32)
+    val _i = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, imageSettingsSetBody(nextImg, FUNCTION_MODE_VIDEO, true))
+    val baseZoom = if (link.zoom >= 1.0) { link.zoom } else { 1.0 }
+    val nudgeZoom = if (baseZoom + 0.08 <= 15.0) { baseZoom + 0.08 } else { baseZoom - 0.08 }
+    val _z1 = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, setZoomBody(toCameraZoom(nudgeZoom, link.isTeleLens), FUNCTION_MODE_VIDEO))
+    val _sl1 = luna_sleep_ms(seq.next(), 120u64)
+    val _z2 = link.sendCommand(seq, CMD_SET_PHOTOGRAPHY_OPTIONS, setZoomBody(toCameraZoom(baseZoom, link.isTeleLens), FUNCTION_MODE_VIDEO))
+    if (restartLive && link.connected) {
+      val _s1 = link.sendCommand(seq, CMD_STOP_LIVE, Bytes())
+      val _sl2 = luna_sleep_ms(seq.next(), 250u64)
+      val _s2 = link.sendCommand(seq, CMD_START_LIVE, lunaLiveStartBody())
+      val _kf = link.sendCommand(seq, CMD_STREAM_IFRAME, Bytes())
+    }
+    val _rb = link.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, imageSettingsGetBody(FUNCTION_MODE_VIDEO))
     this.setState(link.copy(image = nextImg), m)
     return httpJsonOk(b"{\"ok\":true}")
   }

@@ -138,6 +138,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
 
     func start() {
         guard pollTask == nil else { return }
+        MjpegStreamServer.shared.startIfNeeded()
         ensureDaemonRunning()
         refreshExtensionState()
         if CommandLine.arguments.contains("--activate") && !vcamActive {
@@ -434,18 +435,15 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         endEditingControls()
     }
 
-    func triggerRefocus() {
-        let target = afMode
+    func triggerRefocus(hard: Bool = false) {
         beginEditingControls()
+        afMode = 3
         Task {
-            let step = (target == 1) ? 3 : 1
-            afMode = step
-            applyImage()
-            try? await Task.sleep(for: .milliseconds(220))
-            afMode = target
-            applyImage()
+            _ = try? await postJSON("api/refocus", body: "{\"restartLive\":\(hard)}")
+            try? await Task.sleep(for: .milliseconds(hard ? 600 : 250))
+            await fetchStatus()
             endEditingControls()
-            toast("Refocused (\(afLabel(target)))")
+            toast(hard ? "Reset 3A & Autofocus (AF-C)" : "Snap Refocus Sent (AF-C)")
         }
     }
 

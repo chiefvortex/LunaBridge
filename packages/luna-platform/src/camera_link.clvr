@@ -27,6 +27,7 @@ data CameraLinkState(
   val recording: Bool,
   val recordingSeconds: U32,
   val tracking: Bool,
+  val lastTrackFrameMs: U64,
   val trackData: TrackData,
   val composition: TrackRect,
   val battery: LunaBatteryInfo,
@@ -44,7 +45,7 @@ fun cameraLinkNew(isTele: Bool): CameraLinkState {
     0u64, 0u64, 0u64, 0u64, 0u64, 0u64, false, false,
     GimbalAngle(false, 0i32, 0.0f32, 0.0f32, 0.0f32),
     1.0, isTele, imageSettingsDefault(),
-    false, 0u32, false, emptyTrack, emptyRect,
+    false, 0u32, false, 0u64, emptyTrack, emptyRect,
     LunaBatteryInfo(false, -1i32, 0i32, false),
     LunaStorageState(false, 0u64, 0u64, 0u64, 0u64),
     LunaTemperatureInfo(false, 0u64, 0i32, 0u64),
@@ -96,7 +97,8 @@ fun CameraLinkState.connectAndStart(
     lastStoragePollMs = 0u64,
     lastFrameMs = now,
     liveStarted = false,
-    liveStoppedSent = false
+    liveStoppedSent = false,
+    lastTrackFrameMs = 0u64
   )
 
   var gbuf = Bytes.zeros(256u64)
@@ -141,7 +143,7 @@ fun CameraLinkState.sendStopLiveAndDisconnect(&mut this, seq: &mut SeqGen) {
     }
     val _ = luna_net_close_pinned(seq.next(), this.sockHandle)
   }
-  this = this.copy(connected = false, sockHandle = 0u64, liveStarted = false)
+  this = this.copy(connected = false, sockHandle = 0u64, liveStarted = false, lastTrackFrameMs = 0u64)
 }
 
 data VideoFrameEvent(val au: Bytes, val timestampMs: U64)
@@ -175,7 +177,7 @@ fun CameraLinkState.poll(
       break
     } else if (n == 0u64 || n == SHIM_ERR) {
       val _ = luna_net_close_pinned(seq.next(), this.sockHandle)
-      this = this.copy(connected = false, sockHandle = 0u64, liveStarted = false)
+      this = this.copy(connected = false, sockHandle = 0u64, liveStarted = false, lastTrackFrameMs = 0u64)
       break
     } else {
       reads = reads + 1u32
@@ -198,7 +200,7 @@ fun CameraLinkState.poll(
             } else if (mp.subtype == MEDIA_SUBTYPE_DEEPTRACK) {
               val td = trackTryParseData(mp.raw)
               if (td.ok) {
-                this = this.copy(tracking = td.isTracking(), trackData = td)
+                this = this.copy(tracking = td.isTracking(), lastTrackFrameMs = luna_wall_ms(seq.next()), trackData = td)
               }
             }
           }
@@ -210,6 +212,10 @@ fun CameraLinkState.poll(
         }
       }
     }
+  }
+  val afterNow = luna_wall_ms(seq.next())
+  if (this.tracking && this.lastTrackFrameMs > 0u64 && (afterNow -% this.lastTrackFrameMs > 1200u64)) {
+    this = this.copy(tracking = false)
   }
   videoOut
 }

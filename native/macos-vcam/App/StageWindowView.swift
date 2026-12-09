@@ -320,7 +320,8 @@ struct StageWindowView: View {
                 if store.afMode == 1 { Label("AF-S · Single", systemImage: "checkmark") } else { Text("AF-S · Single") }
             }
             Divider()
-            Button("Snap Focus Now", systemImage: "camera.metering.spot") { store.triggerRefocus() }
+            Button("Snap Focus Now", systemImage: "camera.metering.spot") { store.triggerRefocus(hard: false) }
+            Button("Reset Camera 3A / Focus", systemImage: "arrow.trianglehead.2.clockwise") { store.triggerRefocus(hard: true) }
         } label: {
             Label(store.afLabel(), systemImage: "viewfinder")
                 .font(.caption.monospaced().bold())
@@ -513,7 +514,8 @@ struct StageWindowView: View {
             }
             .pickerStyle(.segmented)
             .onChange(of: store.afMode) { _, _ in store.applyImage() }
-            Button("Snap Focus Now", systemImage: "viewfinder") { store.triggerRefocus() }
+            Button("Snap Focus Now", systemImage: "viewfinder") { store.triggerRefocus(hard: false) }
+            Button("Reset Camera 3A / Focus", systemImage: "arrow.trianglehead.2.clockwise") { store.triggerRefocus(hard: true) }
         }
         Section("Lighting & Exposure") {
             Picker("Lighting", selection: Binding(get: { store.lightingLocked }, set: { store.setLightingLocked($0) })) {
@@ -594,6 +596,20 @@ struct StageWindowView: View {
             HStack {
                 Button("Activate") { store.activateVirtualCamera() }.buttonStyle(.borderedProminent).tint(LunaTheme.Colors.accent)
                 Button("Remove") { store.deactivateVirtualCamera() }.buttonStyle(.bordered)
+            }
+            Divider()
+            LabeledContent("OBS / Browser Stream") {
+                HStack(spacing: 6) {
+                    Text(":8422/stream.mjpg")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Button("Copy URL") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString("http://127.0.0.1:8422/stream.mjpg", forType: .string)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
             }
             Toggle("Pin Window on Top", isOn: $store.isPinnedOnTop)
         }

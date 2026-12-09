@@ -22,19 +22,31 @@ Open-source macOS and Linux port of [CaptRauti/LunaBridge](https://github.com/Ca
 - macOS: Xcode / Swift toolchain (`VideoToolbox`, `Metal`, `CoreBluetooth`, `CoreMediaIO`)
 - Linux: `clang` or `gcc`, `ffmpeg`, optional `v4l2loopback`, and `bleak` (`pip install bleak`) for BLE wake
 
-## Quick Start (macOS)
+## Two Ways to Use on macOS
+
+### 1. End Users (No Apple Developer Account Needed)
+Download the Developer ID signed and notarized **`LunaBridge-macOS.dmg`** from **GitHub Releases**, drag `LunaBridge.app` to `/Applications`, and click **Activate** to enable the native macOS `LunaBridge Virtual Camera` in FaceTime, Zoom, Meet, and OBS.
+
+Maintainers can cut a public Release DMG with:
+
+```bash
+DEVELOPMENT_TEAM=<TEAM_ID> SIGN_IDENTITY="Developer ID Application: ..." NOTARY_PROFILE=<keychain-profile> bash packaging/macos/release-dmg.sh
+```
+
+### 2. Building From Source (Zero Certificate Required)
+Anyone can clone and run LunaBridge with zero Apple Developer account:
 
 ```bash
 # 1. Verify formal proofs, security properties, unit/integration tests, and binaries
 make prove test build vt-macos ble-macos vcam-macos
 
-# 2. Build and install /Applications/LunaBridge.app
-#    Uses an Apple Development team if eligible for System Extension signing,
-#    or automatically falls back to an ad-hoc self-contained app build.
+# 2. Build and install /Applications/LunaBridge.app (uses ad-hoc fallback when unsigned)
 bash native/macos-vcam/build-vcam.sh
 ```
 
-Once a paid Apple Developer Program profile with the Camera Extension (`CMIOExtension`) capability is active in Xcode, activate the macOS Virtual Camera (green Video Effects pill in FaceTime / Zoom / OBS) with:
+Even without a signed macOS System Extension, `LunaBridge.app` exposes a zero-cert hardware-JPEG MJPEG webcam stream at `http://127.0.0.1:8422/stream.mjpg` (and `/snapshot.jpg`). Add it as a **Browser Source** or **Media Source** in OBS and turn on **OBS Virtual Camera** to use it in Zoom, Meet, FaceTime, or Discord immediately.
+
+If you have an active paid Apple Developer Program profile with the Camera Extension (`CMIOExtension`) capability, activate the native macOS Virtual Camera directly with:
 
 ```bash
 bash native/macos-vcam/build-vcam.sh --args --activate

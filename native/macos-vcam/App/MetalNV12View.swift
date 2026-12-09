@@ -214,6 +214,14 @@ struct MetalNV12View: NSViewRepresentable {
                     texY?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: stride)
                     texUV?.replace(region: MTLRegionMake2D(0, 0, w / 2, h / 2), mipmapLevel: 0, withBytes: base.advanced(by: yBytes), bytesPerRow: stride)
                 }
+                MjpegStreamServer.shared.publishNV12(
+                    nv12Scratch,
+                    width: w,
+                    height: h,
+                    stride: stride,
+                    mirror: grade.mirrorHorizontal,
+                    device: device
+                )
             }
 
             guard let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
