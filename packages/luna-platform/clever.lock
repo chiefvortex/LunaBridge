@@ -487,7 +487,6 @@ dep luna.proto
   def luna/proto::EXP_FIELD_PROGRAM const code=sha256:277e57040c66dc65c1499eb0539a65c80edb00280c00298d7cf63e03bd77e927 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def luna/proto::EXP_FIELD_SHUTTER const code=sha256:0ce2c14e1b279ef038d839176d7ffe759ffb1a84f9c67dec37a1342e0c448b3f spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def luna/proto::FUNCTION_MODE_VIDEO const code=sha256:ef595821db3ceaf48b6036e3416a8ba6bc0af44adc746c3410420f40b366a709 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
-  def luna/proto::FileListParseResult data code=sha256:6270050b17b83bfc5258040e817b4776972d79ac4ecd9d89cd3c63f7864ec038 spec=sha256:e8b27054bd09944e8c1b0bed462aa03bc57aded1759878f90f687dcd2523a409
   def luna/proto::GIMBAL_ACTION_BACK_CENTER const code=sha256:b0cd2d59c9bb5e8f138eb7250393e3b682500cb6c15fb1bedf9d993f077c5da1 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def luna/proto::GimbalAngle data code=sha256:d326c2e0655caeb627278bff57e871fbee71dcdea6975d51a0bb4862c1f43da8 spec=sha256:fd7902cbe7d41dcb1959fb13d8bc665e2b3a94c774c3d04064a0dffec2f6f006
   def luna/proto::HwDecodeBackend data code=sha256:cee0526aaffda07c768e6f3adbebdd9a43cdc6a7c8348b3f0370851c07cf3cf3 spec=sha256:b104d0ff4789356986185c119f5ad01fdd8591ce4b13315213e82261ad7b3545
@@ -500,8 +499,6 @@ dep luna.proto
   def luna/proto::ImageTransform$yawSign fun code=sha256:a8b9e488c444165187c3b46c756643a2b2ef50545798d8026295a6590d8444c8 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&luna/proto::ImageTransform): I32
   def luna/proto::LUNA_BLE_WRITE_MAX_LEN const code=sha256:bef32432afc521a39e8215349c299151f5721763c69e77e081656fd17b4b74b9 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def luna/proto::LunaBatteryInfo data code=sha256:314390edb4f8c47b695a54edcc1bc8447f592f42255eaaad6e7879857f3d702b spec=sha256:fedd10a4156b1772b70d89e5994273ac28033975b789fffb8e6cf9f0452bd286
-  def luna/proto::LunaClipEntry data code=sha256:ebd866bd5a495d38c3650ebdb27b80895fd10316f4332efd59aa6947b2a14b5a spec=sha256:3486f459d94cd8da0aa6b95d716baeeaaeec06bef9f541ff2b3fdd32a3f6a893
-  def luna/proto::LunaClipInfo data code=sha256:c00da9ebd1a9b779196ac14d3e0a41502e341ee93e8a0104c3d530d6b9a64eb3 spec=sha256:3ecdd9492bbf24b5388fb7ae55864ba381376077fdec1dfa850de8fe49f61b1a
   def luna/proto::LunaMediaPayload data code=sha256:f4b328c1d003255374e5d666cbe1be18b4a306169ec5e48af96613731656e6c0 spec=sha256:fedd10a4156b1772b70d89e5994273ac28033975b789fffb8e6cf9f0452bd286
   def luna/proto::LunaMessage data code=sha256:b28d0ec84d1dcadb3290a7ca7f901305dc30c42ff7fde28658d35a5c50522793 spec=sha256:fedd10a4156b1772b70d89e5994273ac28033975b789fffb8e6cf9f0452bd286
   def luna/proto::LunaMessage$isOk fun code=sha256:0ae9353fbe0721d36ab2a07f95d0d446f0ad5e47d09bbc9fafbe2494368d4271 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&luna/proto::LunaMessage): Bool
@@ -597,17 +594,12 @@ dep luna.proto
   def luna/proto::bleTryParseDirectFrame fun code=sha256:5f5eaf34dcc1da57dc521b4be40217e6d4f6712f9d94e7a7b38655c34372421e spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::BleMessage
   def luna/proto::bleTryParseEncryptedFrame fun code=sha256:fdeafc6c34d4dc02ddf7a90a76555d20c515aed9d0e8bd9962727b51ebd33fd2 spec=sha256:70a1b4b0de222afd6077350ffd2aefae042aa19f9f49b7741b23218c65bf178f sig=(&Slice<U8>): luna/proto::BleEncryptedFrame
   def luna/proto::buildGetStorageBody fun code=sha256:0c6ad4a537f130e2ce27bec91ea203d9f0bb65eb26f04fab31ec356702d6888a spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): Bytes
-  def luna/proto::clipFileName fun code=sha256:db752eb8c657e676a03ab985e8a23d2baf47c92f7c1284a10ac5f134bbf17571 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bytes
-  def luna/proto::clipGroupKey fun code=sha256:1557d455d0483dcbaaae3fcca4274ba59749f172c13ab9aeede29eb9bb947e13 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bytes
-  def luna/proto::clipHttpPath fun code=sha256:242e9df19cc10fd5bd8fe89fc8a7e7fa257571a1ba09ae4ec66f5f4479875099 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bytes
-  def luna/proto::clipIsLowRes fun code=sha256:a8a32b4bcaf2c9a12966f7f98d95b8ec39fd325fdfdbf6be773df99090cbb67f spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bool
   def luna/proto::getZoomBody fun code=sha256:95bf2a37c9fb68ae425af9eafb528749d9c7869438181911ab047ed1d4385018 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): Bytes
   def luna/proto::gimbalActionBody fun code=sha256:0c6ad4a537f130e2ce27bec91ea203d9f0bb65eb26f04fab31ec356702d6888a spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(U64): Bytes
   def luna/proto::gimbalBackCenterBody fun code=sha256:00c9fe3049cd241e79ebce6bff7064ba3065931b5df61169a0ef8e56d8e81e5e spec=sha256:2f14855bd8e7a11fe42d40e09c1ecbb006104829b6980dcab08d116700da3bc2 sig=(): Bytes
   def luna/proto::gimbalRequestWakeupBody fun code=sha256:d842659dabab27585be5fe8d7d8e99c2afb7d1e222f51dc1dce8ad39618dd905 spec=sha256:2f14855bd8e7a11fe42d40e09c1ecbb006104829b6980dcab08d116700da3bc2 sig=(): Bytes
   def luna/proto::gimbalTryParseAngle fun code=sha256:89f42e00388c5574e0720db87ab1b9638b7b58c45675e6fe35e4141476ad4b1b spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::GimbalAngle
   def luna/proto::gimbalWakeBody fun code=sha256:03558630ad33c537056cbb71fa5bf8a00f8315d9d8f33f20c10248cd6dd353e2 spec=sha256:2f14855bd8e7a11fe42d40e09c1ecbb006104829b6980dcab08d116700da3bc2 sig=(): Bytes
-  def luna/proto::groupClipEntries fun code=sha256:f67c7b450610d8e8aac00ee648a8947b5c9b4daef585e98266a2fbad2939675c spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Buf<luna/proto::LunaClipEntry>): Buf<luna/proto::LunaClipInfo>
   def luna/proto::imageSettingsDefault fun code=sha256:f168692af91b7d849c634e64c4cf5121015ed1d77c74928243948899e2a0495d spec=sha256:2f14855bd8e7a11fe42d40e09c1ecbb006104829b6980dcab08d116700da3bc2 sig=(): luna/proto::ImageSettings
   def luna/proto::imageSettingsTryParse fun code=sha256:15203e48eb38f962303b7d88f3ae3b70fe16d222ceff08438d6556f0ef2115d7 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Slice<U8>, &luna/proto::ImageSettings): luna/proto::ImageSettings
   def luna/proto::lunaBuildMessageBody fun code=sha256:292fbd3c64bffb27bb55ef3e8bf4edf7db228329a0dabed8df41a26a1fcd0216 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(U16, U32, &Slice<U8>, Bool): Bytes
@@ -626,7 +618,6 @@ dep luna.proto
   def luna/proto::luna_tracking::parseReportInner fun code=sha256:06520cf3dcbc9229b1b6f1a6571e673427528d32cf71b76695c31e5721e44ffb spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::TrackReport
   def luna/proto::normalizeProgram fun code=sha256:b902ae757ef3e62113b4aea68a545d05d40b53a35f06d8aef1d6666f0264775b spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(I32): I32
   def luna/proto::nv12FrameBytes fun code=sha256:d28f4d0b1bf9bbbaf31be4e0f92cb5965281cf6e20bcea724ec3dca86fbdb807 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(U64, U64): U64
-  def luna/proto::protoGetAllBytesField fun code=sha256:bb73aa3ce28e02ae9b156f330b8fe1830e120dc5315c330583fb3bfaaa98fbc0 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Slice<U8>, U32): Buf<Bytes>
   def luna/proto::protoGetBytesField fun code=sha256:50653ca2c7fa3c3db07fc1b6600b78d764effeb4586a4246c466f8a615995c52 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Slice<U8>, U32): Bytes?
   def luna/proto::protoGetVarintField fun code=sha256:13e6dae4a3e0a428db6b3c1f9560f97fa34cbde1cb65ebe6d1d2e89ce47f6d74 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Slice<U8>, U32): U64?
   def luna/proto::protoMakeTag fun code=sha256:fa3310c22aec074a87bf7f2a9ea070808811313ab378683369ffca7f4370ee62 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(U32, U8): U64
@@ -645,7 +636,6 @@ dep luna.proto
   def luna/proto::trackTryParseReport fun code=sha256:0735d9e69ddcd82d8d918f9f6f7fe56240201a0edbe20b05da857db4bbf18b04 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::TrackReport
   def luna/proto::tryParseBattery fun code=sha256:598f4a2bfe8a67b4750120bc0cb28451c3d706f5d6c61d21013fae8ffc731114 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::LunaBatteryInfo
   def luna/proto::tryParseCaptureStatus fun code=sha256:6c4b8ec71c7940090a04c904563f1f2bbaa0a5510e47d5b62b2a30660a6293b1 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::CaptureStatus
-  def luna/proto::tryParseFileList fun code=sha256:697ee3febd6e841b7cb64d980b7f17d3422e9e53dc819e081e27de1aea083368 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::FileListParseResult
   def luna/proto::tryParseRecordStatus fun code=sha256:609c3c34ddefed9516ddda704aa241822d7b2a009c437a2968022b99fcfd428e spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::RecordStatusBody
   def luna/proto::tryParseRemain fun code=sha256:d85db30c502ad10bd495e40fbe0478279d89f1dbf3a9c46f1f196984fff49653 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): luna/proto::LunaRemainInfo
   def luna/proto::tryParseStoppedFile fun code=sha256:75af1835b706d51ce930a04c512071deaa0f9e895fd5da6865234b6429cd6e5c spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Slice<U8>): Bytes?
@@ -675,11 +665,9 @@ dep std
   def I64$toStringRadix fun code=sha256:381c66c3f7767d097040c010a6549e9dfdf2105e5645fc066b323a5a21aa5a8b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(I64, U32): Bytes
   def LOW7_BITS const code=sha256:95670e89f4b25d64d51848298b91f68afdc17119247b3059b3175b605614a5ed spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def ParseError data code=sha256:5c88527148dd754d5969b18d7570eb6ae4e7a9da9608b905c36a14223482b1cd spec=sha256:654ff8e7d2a1a0ace00a6bce43074c2101dfe8df4c10701bb747b84d8fb59313
-  def String$endsWith fun code=sha256:195d5f08eaa70b636dc6d378c4dd075ebc8132bb59d49caa39c24b038ef72c48 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Bytes, &Bytes): Bool
   def String$lines fun code=sha256:d39358e5d9be65b5a806d3ae9c15aeda7d35db25dadb6683d2c2bf235e826a0d spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): StringList
   def String$split fun code=sha256:41f9f553d7a81db17b8c997c042255ab33853e3f0156455f288e0030d8ec2ec0 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Bytes, &Bytes): StringList
   def String$startsWith fun code=sha256:59fed9c44c64795ea798fb4a4c5c7a6659d3927703dc5879bd96a78357e2b120 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Bytes, &Bytes): Bool
-  def String$toLowerAscii fun code=sha256:5ecb4567cddf144cdc18f3f26ecfec5b824beae88dee2a61f7072562cad6b9a5 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bytes
   def String$trim fun code=sha256:e590bab5072d727c8158a725095da8439e78423af18a8e1d946738b3fa209398 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(&Bytes): Bytes
   def StringList data code=sha256:d69e1bfc7a982bbadcf096ec9b44da636c7f029ab1cbcfba685bb34eac044970 spec=sha256:3486f459d94cd8da0aa6b95d716baeeaaeec06bef9f541ff2b3fdd32a3f6a893
   def StringList$add fun code=sha256:e6245971f495cfef8b5e1e3912e0181aa145c36cade180e1976e7bc64eb7052b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut StringList, &Bytes): Unit
@@ -741,7 +729,6 @@ dep std
   def std::/math::floattext::ftSchubfach64 fun code=sha256:2d1c6b470b625e304fae858ff8287426b0f7049a1c589f30e0c5cc195de5f3f1 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(I64, U64): (U64, I64)
   def std::/math::floattext::ftWriteDigits fun code=sha256:6d4b31a3a7a8fb37aeb7db49046fe337fadc68c2c6f9637311d8deeab795d6b0 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut Array<U8, 48>, U64, U64, U64): U64
   def std::/strings::strings::SEARCH_LETTER_RANK const code=sha256:f1af35a5306655da230a1dc524ce405e12727db3c6a3cf0fa4307ea24e3ca8a1 spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
-  def std::/strings::strings::asciiCase fun code=sha256:340f31ab94113c002f576e01cd94e1b8585b9a584a3edc3da85c8cee30bce5c1 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Slice<U8>, U8): Bytes
   def std::/strings::strings::bytesAt fun code=sha256:602590ad399059a19321f59a77dfb6995981ff45fd2e2c5573b46b9b196ee228 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, &Slice<U8>): Bool
   def std::/strings::strings::bytesFind fun code=sha256:fa3110dcb09e2a8a013b0a8ff2f69078b6783bcdacdcb383731121ea7f30ea32 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, &Slice<U8>, U64): U64?
   def std::/strings::strings::bytesFind64 fun code=sha256:54e64d0e2038e2d4aeb7411f64cedd0e87f202f2fc9ede9dc19389e67f7fc0b8 spec=sha256:3aa89590b4c670fc4bf054cdbfb5548deca3e7946bcfe7167048d5213303a4b0 sig=(&Slice<U8>, &Slice<U8>, U64, U64, Vec<U8, 64>, Vec<U8, 64>): U64?

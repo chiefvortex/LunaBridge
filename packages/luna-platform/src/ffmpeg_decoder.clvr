@@ -28,7 +28,7 @@ private fun fmtU32Str(v: U32): String {
   String.fromUtf8(b) ?: "1280"
 }
 
-fun decoderStart(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOptions): FfmpegDecoder {
+fun decoderStartWithCrop(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOptions, cropMode: &String): FfmpegDecoder {
   val w = if (opts.targetWidth > 0u32) { opts.targetWidth } else { 1280u32 }
   val h = if (opts.targetHeight > 0u32) { opts.targetHeight } else { 720u32 }
   val fb = nv12FrameBytes(w.toU64(), h.toU64())
@@ -49,6 +49,8 @@ fun decoderStart(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOption
     if (vtPath.utf8.len > 0u64) {
       var vtArgs = Buf<String>()
       vtArgs.push("--framed")
+      vtArgs.push("--crop")
+      vtArgs.push(cropMode.share())
       vtArgs.push(fmtU32Str(w))
       vtArgs.push(fmtU32Str(h))
       val hVt = luna_proc_spawn(seq.next(), vtPath.utf8, packArgsNul(vtArgs))
@@ -93,6 +95,9 @@ fun decoderStart(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOption
   }
   FfmpegDecoder(mode, false, true, handle, w, h, fb, 0u64, ffPath, vf)
 }
+
+fun decoderStart(seq: &mut SeqGen, mode: DecoderMode, opts: &VideoPipelineOptions): FfmpegDecoder =
+  decoderStartWithCrop(seq, mode, opts, "trim")
 
 // Generate a colorful animated NV12 test frame (never triggers ParkedFrameDetector!) for stub mode.
 fun generateStubNv12Frame(w: U32, h: U32, tick: U64): Bytes {

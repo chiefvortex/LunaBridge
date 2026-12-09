@@ -5,7 +5,7 @@ import luna.proto.*
 import luna.platform.*
 
 // `lunabridge-daemon` runner: connects to Luna Ultra camera, decodes HEVC -> NV12,
-// feeds LBR1 POSIX shm (+ optional v4l2loopback & NDI v5), and serves HTTP/WebUI.
+// feeds LBR1 POSIX shm (+ optional v4l2loopback), and serves local HTTP control.
 
 private fun printDaemonUsage(out: &mut Out) {
   out.println(b"Usage: lunabridge-daemon [options]")
@@ -15,11 +15,10 @@ private fun printDaemonUsage(out: &mut Out) {
   out.println(b"  --http-host <host>  HTTP bind host (default 127.0.0.1)")
   out.println(b"  --http-port <port>  HTTP port (default 8421)")
   out.println(b"  --decoder <mode>    auto | vt | ffmpeg | stub")
+  out.println(b"  --crop <mode>       16:9 (trim) | 4:3 (native)")
   out.println(b"  --shm <name>        POSIX shm ring name (default LunaBridgeFrames)")
   out.println(b"  --v4l2 <dev>        Linux v4l2loopback device (optional)")
-  out.println(b"  --ndi [name]        Enable dynamic NDI v5 sender")
   out.println(b"  --tele              Use telephoto camera zoom calibration")
-  out.println(b"  --webui <path>      Path to webui/index.html")
   out.println(b"  --replay-dir <dir>  Output directory for saved HEVC replays")
   out.println(b"  --auto-connect      Enable BLE proximity wake & auto-connect")
   out.println(b"  --ble-helper <path> Path to BLE helper executable")
@@ -37,121 +36,51 @@ partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, rng: &mut Rng
   var decoderMode = DecoderMode.DecoderAuto
   var shmName = "LunaBridgeFrames"
   var v4l2Dev = ""
-  var ndiName = "LunaBridge"
-  var enableNdi = false
-  var webuiPath = "webui/index.html"
   var replayDir = "."
   var isTele = false
   var autoConnect = false
   var bleHelper = ""
   var bleAddr = ""
   var wifiIf = if (luna_os_kind(seq.next()) == OS_MACOS) { "en0" } else { "wlan0" }
+  var cropMode = "16:9"
 
   var ai = 0u64
   while (ai < args.len()) decreases (args.len() - ai) {
     val a = String.fromUtf8(args.bytes(ai)) ?: ""
-    if (a == "--help" || a == "-h") {
-      printDaemonUsage(out)
-      return
-    } else if (a == "--ip" && ai + 1u64 < args.len()) {
-      cameraIp = String.fromUtf8(args.bytes(ai + 1u64)) ?: cameraIp
-      ai = ai + 2u64
-    } else if (a == "--port" && ai + 1u64 < args.len()) {
-      val s = String.fromUtf8(args.bytes(ai + 1u64)) ?: "6666"
-      val r = parseU64(s, 10u32)
-      when (r) { is Ok -> { port = r.value.truncU32() }; is Err -> {} }
-      ai = ai + 2u64
-    } else if (a == "--if-index" && ai + 1u64 < args.len()) {
-      val s = String.fromUtf8(args.bytes(ai + 1u64)) ?: "0"
-      val r = parseU64(s, 10u32)
-      when (r) { is Ok -> { ifIndex = r.value }; is Err -> {} }
-      ai = ai + 2u64
-    } else if (a == "--http-host" && ai + 1u64 < args.len()) {
-      httpHost = String.fromUtf8(args.bytes(ai + 1u64)) ?: httpHost
-      ai = ai + 2u64
-    } else if (a == "--http-port" && ai + 1u64 < args.len()) {
-      val s = String.fromUtf8(args.bytes(ai + 1u64)) ?: "8421"
-      val r = parseU64(s, 10u32)
-      when (r) { is Ok -> { httpPort = r.value.truncU32() }; is Err -> {} }
-      ai = ai + 2u64
-    } else if (a == "--decoder" && ai + 1u64 < args.len()) {
+    if (a == "--help" || a == "-h") { printDaemonUsage(out); return }
+    else if (a == "--ip" && ai + 1u64 < args.len()) { cameraIp = String.fromUtf8(args.bytes(ai + 1u64)) ?: cameraIp; ai = ai + 2u64 }
+    else if (a == "--port" && ai + 1u64 < args.len()) { val r = parseU64(String.fromUtf8(args.bytes(ai + 1u64)) ?: "6666", 10u32); when (r) { is Ok -> { port = r.value.truncU32() }; is Err -> {} }; ai = ai + 2u64 }
+    else if (a == "--if-index" && ai + 1u64 < args.len()) { val r = parseU64(String.fromUtf8(args.bytes(ai + 1u64)) ?: "0", 10u32); when (r) { is Ok -> { ifIndex = r.value }; is Err -> {} }; ai = ai + 2u64 }
+    else if (a == "--http-host" && ai + 1u64 < args.len()) { httpHost = String.fromUtf8(args.bytes(ai + 1u64)) ?: httpHost; ai = ai + 2u64 }
+    else if (a == "--http-port" && ai + 1u64 < args.len()) { val r = parseU64(String.fromUtf8(args.bytes(ai + 1u64)) ?: "8421", 10u32); when (r) { is Ok -> { httpPort = r.value.truncU32() }; is Err -> {} }; ai = ai + 2u64 }
+    else if (a == "--decoder" && ai + 1u64 < args.len()) {
       val s = (String.fromUtf8(args.bytes(ai + 1u64)) ?: "auto").toLowerAscii()
-      decoderMode = if (s == "stub") { DecoderMode.DecoderStub }
-        else if (s == "vt" || s == "videotoolbox") { DecoderMode.DecoderVt }
-        else if (s == "ffmpeg") { DecoderMode.DecoderFfmpeg }
-        else { DecoderMode.DecoderAuto }
+      decoderMode = if (s == "stub") { DecoderMode.DecoderStub } else if (s == "vt" || s == "videotoolbox") { DecoderMode.DecoderVt } else if (s == "ffmpeg") { DecoderMode.DecoderFfmpeg } else { DecoderMode.DecoderAuto }
       ai = ai + 2u64
     } else if (a.startsWith("--decoder=")) {
       val s = a.trim().toLowerAscii()
-      decoderMode = if (s.endsWith("stub")) { DecoderMode.DecoderStub }
-        else if (s.endsWith("vt") || s.endsWith("videotoolbox")) { DecoderMode.DecoderVt }
-        else if (s.endsWith("ffmpeg")) { DecoderMode.DecoderFfmpeg }
-        else { DecoderMode.DecoderAuto }
+      decoderMode = if (s.endsWith("stub")) { DecoderMode.DecoderStub } else if (s.endsWith("vt") || s.endsWith("videotoolbox")) { DecoderMode.DecoderVt } else if (s.endsWith("ffmpeg")) { DecoderMode.DecoderFfmpeg } else { DecoderMode.DecoderAuto }
       ai = ai + 1u64
-    } else if (a == "--shm" && ai + 1u64 < args.len()) {
-      shmName = String.fromUtf8(args.bytes(ai + 1u64)) ?: shmName
-      ai = ai + 2u64
-    } else if (a == "--v4l2" && ai + 1u64 < args.len()) {
-      v4l2Dev = String.fromUtf8(args.bytes(ai + 1u64)) ?: v4l2Dev
-      ai = ai + 2u64
-    } else if (a == "--ndi") {
-      enableNdi = true
-      if (ai + 1u64 < args.len()) {
-        val nxt = String.fromUtf8(args.bytes(ai + 1u64)) ?: ""
-        if (!nxt.startsWith("-")) {
-          ndiName = nxt
-          ai = ai + 2u64
-        } else {
-          ai = ai + 1u64
-        }
-      } else {
-        ai = ai + 1u64
-      }
-    } else if (a == "--tele") {
-      isTele = true
-      ai = ai + 1u64
-    } else if (a == "--webui" && ai + 1u64 < args.len()) {
-      webuiPath = String.fromUtf8(args.bytes(ai + 1u64)) ?: webuiPath
-      ai = ai + 2u64
-    } else if (a == "--replay-dir" && ai + 1u64 < args.len()) {
-      replayDir = String.fromUtf8(args.bytes(ai + 1u64)) ?: replayDir
-      ai = ai + 2u64
-    } else if (a == "--auto-connect") {
-      autoConnect = true
-      ai = ai + 1u64
-    } else if (a == "--ble-helper" && ai + 1u64 < args.len()) {
-      bleHelper = String.fromUtf8(args.bytes(ai + 1u64)) ?: bleHelper
-      ai = ai + 2u64
-    } else if (a == "--ble-addr" && ai + 1u64 < args.len()) {
-      bleAddr = String.fromUtf8(args.bytes(ai + 1u64)) ?: bleAddr
-      ai = ai + 2u64
-    } else if (a == "--wifi-if" && ai + 1u64 < args.len()) {
-      wifiIf = String.fromUtf8(args.bytes(ai + 1u64)) ?: wifiIf
-      ai = ai + 2u64
-    } else {
-      ai = ai + 1u64
-    }
+    } else if (a == "--crop" && ai + 1u64 < args.len()) { cropMode = String.fromUtf8(args.bytes(ai + 1u64)) ?: cropMode; ai = ai + 2u64 }
+    else if (a == "--shm" && ai + 1u64 < args.len()) { shmName = String.fromUtf8(args.bytes(ai + 1u64)) ?: shmName; ai = ai + 2u64 }
+    else if (a == "--v4l2" && ai + 1u64 < args.len()) { v4l2Dev = String.fromUtf8(args.bytes(ai + 1u64)) ?: v4l2Dev; ai = ai + 2u64 }
+    else if (a == "--tele") { isTele = true; ai = ai + 1u64 }
+    else if (a == "--replay-dir" && ai + 1u64 < args.len()) { replayDir = String.fromUtf8(args.bytes(ai + 1u64)) ?: replayDir; ai = ai + 2u64 }
+    else if (a == "--auto-connect") { autoConnect = true; ai = ai + 1u64 }
+    else if (a == "--ble-helper" && ai + 1u64 < args.len()) { bleHelper = String.fromUtf8(args.bytes(ai + 1u64)) ?: bleHelper; ai = ai + 2u64 }
+    else if (a == "--ble-addr" && ai + 1u64 < args.len()) { bleAddr = String.fromUtf8(args.bytes(ai + 1u64)) ?: bleAddr; ai = ai + 2u64 }
+    else if (a == "--wifi-if" && ai + 1u64 < args.len()) { wifiIf = String.fromUtf8(args.bytes(ai + 1u64)) ?: wifiIf; ai = ai + 2u64 }
+    else { ai = ai + 1u64 }
   }
 
-  val cfg = DaemonConfig(
-    cameraIp, port, ifIndex, httpHost.share(), httpPort, decoderMode,
-    shmName.share(), v4l2Dev, ndiName, enableNdi, webuiPath, replayDir, isTele,
-    autoConnect, bleHelper, bleAddr, wifiIf
-  )
-
-  var ignTrap = net.trapSignals()
+  val cfg = DaemonConfig(cameraIp, port, ifIndex, httpHost.share(), httpPort, decoderMode, shmName.share(), v4l2Dev, replayDir, isTele, autoConnect, bleHelper, bleAddr, wifiIf, cropMode)
+  var _trap = net.trapSignals()
   var engine = engineStart(seq, cfg)
   var httpd = httpServerStart(net, httpHost, httpPort)
   if (httpd.listenHandle == 0u64) {
     err.println(b"lunabridge-daemon: failed to bind HTTP control listener")
   } else {
-    var msg = Bytes()
-    msg.append(b"lunabridge-daemon listening http://")
-    appendStr(msg, httpHost)
-    msg.push(58u8)
-    strFmtU64(msg, httpPort.toU64())
-    msg.append(b" shm=/")
-    appendStr(msg, shmName)
+    var msg = Bytes(); msg.append(b"lunabridge-daemon listening http://"); appendStr(msg, httpHost); msg.push(58u8); strFmtU64(msg, httpPort.toU64()); msg.append(b" shm=/"); appendStr(msg, shmName)
     out.println(msg)
   }
 
@@ -159,14 +88,13 @@ partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, rng: &mut Rng
     val framesBefore = engine.metrics.framesDecoded
     val tickWait = if (engine.link.connected) { 1u64 } else { 5u64 }
     engine.tick(seq, rng, tickWait)
-    val now = luna_wall_ms(seq.next())
-    val reqs = httpd.pollRequests(net, now)
+    val reqs = httpd.pollRequests(net, luna_wall_ms(seq.next()))
     for (ri in 0u64 until reqs.len) {
       val resp = engine.handleHttp(seq, rng, reqs[ri].req)
       httpReplyAndClose(net, reqs[ri].clientHandle, resp)
     }
     if (engine.metrics.framesDecoded == framesBefore && reqs.len == 0u64) {
-      var ignSlp = luna_sleep_ms(seq.next(), 1u64)
+      val _s = luna_sleep_ms(seq.next(), 1u64)
     }
   }
 

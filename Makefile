@@ -14,23 +14,15 @@ all: build
 PROTO_CLVR := $(wildcard packages/luna-proto/src/*.clvr)
 PLAT_CLVR := $(wildcard packages/luna-platform/src/*.clvr)
 
-build: $(BUILD_DIR)/lunabridge-daemon $(BUILD_DIR)/lunabridge-mock $(BUILD_DIR)/lunabridge-probe $(BUILD_DIR)/lunabridge-ctl
+build: $(BUILD_DIR)/lunabridge-daemon $(BUILD_DIR)/lunabridge-probe
 
 $(BUILD_DIR)/lunabridge-daemon: cmd/daemon/main.clvr packages/luna-daemon/src/*.clvr $(PROTO_CLVR) $(PLAT_CLVR) $(SHIM_C)
 	@mkdir -p $(BUILD_DIR)
 	$(CLEVER) c cmd/daemon/main.clvr --caps=host --exe --link $(SHIM_C) -o $@
 
-$(BUILD_DIR)/lunabridge-mock: cmd/mock/main.clvr packages/luna-daemon/src/mock_server.clvr $(PROTO_CLVR) $(PLAT_CLVR) $(SHIM_C)
-	@mkdir -p $(BUILD_DIR)
-	$(CLEVER) c cmd/mock/main.clvr --caps=host --exe --link $(SHIM_C) -o $@
-
 $(BUILD_DIR)/lunabridge-probe: cmd/probe/main.clvr packages/luna-daemon/src/probe_cli.clvr $(PROTO_CLVR) $(PLAT_CLVR) $(SHIM_C)
 	@mkdir -p $(BUILD_DIR)
 	$(CLEVER) c cmd/probe/main.clvr --caps=host --exe --link $(SHIM_C) -o $@
-
-$(BUILD_DIR)/lunabridge-ctl: cmd/ctl/main.clvr packages/luna-daemon/src/ctl_cli.clvr $(PROTO_CLVR) $(PLAT_CLVR) $(SHIM_C)
-	@mkdir -p $(BUILD_DIR)
-	$(CLEVER) c cmd/ctl/main.clvr --caps=host --exe --link $(SHIM_C) -o $@
 
 ble-macos:
 	@mkdir -p $(BUILD_DIR)
@@ -43,7 +35,7 @@ vt-macos:
 vcam-macos:
 	@mkdir -p $(BUILD_DIR)
 	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/RingReader.swift native/macos-vcam/LunaCameraProvider.swift
-	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/LunaBridgeHostApp.swift
+	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/RingReader.swift native/macos-vcam/App/*.swift
 	$(SWIFTC) -emit-object -parse-as-library native/macos-vcam/RingReader.swift -o $(BUILD_DIR)/RingReader.o
 
 prove:

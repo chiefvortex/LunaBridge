@@ -138,9 +138,8 @@ fun runProbe(out: &mut Out, rng: &mut Rng, args: &Args) {
     msg.append(if (ok) { b" connected" } else { b" failed" })
     out.println(msg)
     if (ok) {
-      var clips = Buf<LunaClipInfo>()
       var recFile = Buf<U8>()
-      val evs = link.poll(parser, clips, recFile, seq, 300u64)
+      val evs = link.poll(parser, recFile, seq, 300u64)
       var evMsg = Bytes(); evMsg.append(b"Initial video AUs="); strFmtU64(evMsg, evs.len)
       out.println(evMsg)
       link.sendStopLiveAndDisconnect(seq)

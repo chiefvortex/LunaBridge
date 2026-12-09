@@ -4,376 +4,173 @@ import CoreVideo
 import CoreMedia
 import os.log
 
-private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.lunabridge.daemon.camera", category: "CMIOExtension")
+private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "org.lunabridge.vcam.camera", category: "CMIOExtension")
 
 private final class LoopbackFrameClient {
-    struct Frame {
-        let width: Int
-        let height: Int
-        let seq: UInt64
-        let nv12: Data
-    }
-
-    private let baseURL: String
+    struct Frame { let width: Int; let height: Int; let seq: UInt64; let nv12: Data }
+    private let baseURL = "http://127.0.0.1:8421/frame.nv12"
     private let session: URLSession
     private let lock = NSLock()
     private var latest: Frame?
     private var lastSeq: UInt64 = 0
     private var inFlight = false
     private var pollTimer: DispatchSourceTimer?
-    private let pollQueue = DispatchQueue(label: "com.lunabridge.vcam.http", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "org.lunabridge.vcam.http", qos: .userInteractive)
 
-    init(urlString: String = "http://127.0.0.1:8421/frame.nv12") {
-        self.baseURL = urlString
+    init() {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 0.4
-        cfg.timeoutIntervalForResource = 0.5
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
-        self.session = URLSession(configuration: cfg)
+        session = URLSession(configuration: cfg)
     }
 
     func start() {
         lock.lock()
-        let already = pollTimer != nil
+        let active = pollTimer != nil
         lock.unlock()
-        guard !already else { return }
-
-        let timer = DispatchSource.makeTimerSource(queue: pollQueue)
-        timer.schedule(deadline: .now(), repeating: .nanoseconds(33_333_333), leeway: .milliseconds(2))
-        timer.setEventHandler { [weak self] in
-            self?.fetchOnce()
-        }
-        lock.lock()
-        pollTimer = timer
-        lock.unlock()
-        timer.resume()
+        guard !active else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now(), repeating: .nanoseconds(33_333_333), leeway: .milliseconds(2))
+        t.setEventHandler { [weak self] in self?.poll() }
+        lock.lock(); pollTimer = t; lock.unlock()
+        t.resume()
     }
 
     func stop() {
         lock.lock()
-        let timer = pollTimer
-        pollTimer = nil
-        latest = nil
-        lastSeq = 0
+        let t = pollTimer; pollTimer = nil; latest = nil; lastSeq = 0
         lock.unlock()
-        timer?.cancel()
+        t?.cancel()
     }
 
-    func currentFrame() -> Frame? {
-        lock.lock()
-        let f = latest
-        lock.unlock()
-        return f
-    }
+    func current() -> Frame? { lock.lock(); defer { lock.unlock() }; return latest }
 
-    private func fetchOnce() {
+    private func poll() {
         lock.lock()
-        if inFlight {
-            lock.unlock()
-            return
-        }
+        if inFlight { lock.unlock(); return }
         inFlight = true
-        let seqSnapshot = lastSeq
+        let since = lastSeq
         lock.unlock()
-
-        guard let reqURL = URL(string: "\(baseURL)?since=\(seqSnapshot)") else {
-            lock.lock()
-            inFlight = false
-            lock.unlock()
-            return
-        }
-
-        let task = session.dataTask(with: reqURL) { [weak self] data, resp, _ in
-            guard let self = self else { return }
-            defer {
-                self.lock.lock()
-                self.inFlight = false
-                self.lock.unlock()
-            }
-            guard let http = resp as? HTTPURLResponse else { return }
-            if http.statusCode == 304 {
-                return
-            }
-            guard http.statusCode == 200, let data = data, data.count > 16 else {
-                return
-            }
-            let w = Int(Self.readLE32(data, offset: 0))
-            let h = Int(Self.readLE32(data, offset: 4))
-            let seq = Self.readLE64(data, offset: 8)
-            guard w >= 160, h >= 120, w <= 3840, h <= 2160 else { return }
-            let expected = w * h * 3 / 2
-            guard data.count >= 16 + expected else { return }
-            let payload = data.subdata(in: 16..<(16 + expected))
-            self.lock.lock()
-            self.lastSeq = seq
-            self.latest = Frame(width: w, height: h, seq: seq, nv12: payload)
-            self.lock.unlock()
-        }
-        task.resume()
+        guard let url = URL(string: "\(baseURL)?since=\(since)") else { lock.lock(); inFlight = false; lock.unlock(); return }
+        session.dataTask(with: url) { [weak self] data, resp, _ in
+            guard let self else { return }
+            defer { self.lock.lock(); self.inFlight = false; self.lock.unlock() }
+            guard let http = resp as? HTTPURLResponse, http.statusCode == 200, let data, data.count > 16 else { return }
+            let w = Int(Self.u32(data, 0)), h = Int(Self.u32(data, 4)), seq = Self.u64(data, 8)
+            let need = w * h * 3 / 2
+            guard w >= 160, h >= 120, data.count >= 16 + need else { return }
+            let nv12 = data.subdata(in: 16..<(16 + need))
+            self.lock.lock(); self.lastSeq = seq; self.latest = Frame(width: w, height: h, seq: seq, nv12: nv12); self.lock.unlock()
+        }.resume()
     }
 
-    private static func readLE32(_ d: Data, offset: Int) -> UInt32 {
-        UInt32(d[offset]) |
-        (UInt32(d[offset + 1]) << 8) |
-        (UInt32(d[offset + 2]) << 16) |
-        (UInt32(d[offset + 3]) << 24)
+    private static func u32(_ d: Data, _ o: Int) -> UInt32 {
+        UInt32(d[o]) | (UInt32(d[o+1]) << 8) | (UInt32(d[o+2]) << 16) | (UInt32(d[o+3]) << 24)
     }
-
-    private static func readLE64(_ d: Data, offset: Int) -> UInt64 {
-        var v: UInt64 = 0
-        for i in 0..<8 {
-            v |= UInt64(d[offset + i]) << UInt64(i * 8)
-        }
-        return v
+    private static func u64(_ d: Data, _ o: Int) -> UInt64 {
+        (0..<8).reduce(0) { $0 | (UInt64(d[o+$1]) << UInt64($1 * 8)) }
     }
 }
 
 final class LunaStreamSource: NSObject, CMIOExtensionStreamSource {
     private(set) var stream: CMIOExtensionStream!
     private let device: CMIOExtensionDevice
-    private let _streamFormat: CMIOExtensionStreamFormat
+    private let format: CMIOExtensionStreamFormat
 
-    init(localizedName: String, streamID: UUID, streamFormat: CMIOExtensionStreamFormat, device: CMIOExtensionDevice) {
+    init(name: String, streamID: UUID, format: CMIOExtensionStreamFormat, device: CMIOExtensionDevice) {
         self.device = device
-        self._streamFormat = streamFormat
+        self.format = format
         super.init()
-        self.stream = CMIOExtensionStream(
-            localizedName: localizedName,
-            streamID: streamID,
-            direction: .source,
-            clockType: .hostTime,
-            source: self
-        )
+        self.stream = CMIOExtensionStream(localizedName: name, streamID: streamID, direction: .source, clockType: .hostTime, source: self)
     }
 
-    var formats: [CMIOExtensionStreamFormat] {
-        [_streamFormat]
-    }
-
-    var availableProperties: Set<CMIOExtensionProperty> {
-        [.streamActiveFormatIndex, .streamFrameDuration]
-    }
-
+    var formats: [CMIOExtensionStreamFormat] { [format] }
+    var availableProperties: Set<CMIOExtensionProperty> { [.streamActiveFormatIndex, .streamFrameDuration] }
     func streamProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionStreamProperties {
-        let props = CMIOExtensionStreamProperties(dictionary: [:])
-        if properties.contains(.streamActiveFormatIndex) {
-            props.activeFormatIndex = 0
-        }
-        if properties.contains(.streamFrameDuration) {
-            props.frameDuration = CMTime(value: 1, timescale: 30)
-        }
-        return props
+        let p = CMIOExtensionStreamProperties(dictionary: [:])
+        if properties.contains(.streamActiveFormatIndex) { p.activeFormatIndex = 0 }
+        if properties.contains(.streamFrameDuration) { p.frameDuration = CMTime(value: 1, timescale: 30) }
+        return p
     }
-
     func setStreamProperties(_ streamProperties: CMIOExtensionStreamProperties) throws {}
-
-    func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool {
-        true
-    }
-
-    func startStream() throws {
-        if let src = device.source as? LunaDeviceSource {
-            src.startStreaming()
-        }
-    }
-
-    func stopStream() throws {
-        if let src = device.source as? LunaDeviceSource {
-            src.stopStreaming()
-        }
-    }
+    func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool { true }
+    func startStream() throws { (device.source as? LunaDeviceSource)?.startStreaming() }
+    func stopStream() throws { (device.source as? LunaDeviceSource)?.stopStreaming() }
 }
 
 final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private(set) var device: CMIOExtensionDevice!
     private var streamSource: LunaStreamSource!
     private var timer: DispatchSourceTimer?
-    private let timerQueue = DispatchQueue(label: "com.lunabridge.vcam.timer", qos: .userInteractive)
-    private var streamingClients = 0
+    private let timerQueue = DispatchQueue(label: "org.lunabridge.vcam.timer", qos: .userInteractive)
+    private var clients = 0
     private let lock = NSLock()
     private let ringReader = RingReader(shmName: "LunaBridgeFrames")
-    private let loopbackClient = LoopbackFrameClient()
+    private let loopback = LoopbackFrameClient()
     private var nv12Scratch = Data()
     private var standbyBuffer: CVPixelBuffer?
-    private var pixelBufferPool: CVPixelBufferPool?
-    private var poolWidth = 0
-    private var poolHeight = 0
-    private var cachedPixelBuffer: CVPixelBuffer?
+    private var pool: CVPixelBufferPool?
+    private var poolW = 0, poolH = 0
+    private var cachedPB: CVPixelBuffer?
     private var cachedSeq: UInt64 = 0
-    private let width = 1280
-    private let height = 720
-    private var formatDescription: CMVideoFormatDescription!
+    private let width = 1280, height = 720
+    private var formatDesc: CMVideoFormatDescription!
 
     init(localizedName: String) {
         super.init()
-        let deviceID = UUID(uuidString: "7B10B4A1-8E4E-42B7-A61A-4F0F2B901101")!
-        self.device = CMIOExtensionDevice(localizedName: localizedName, deviceID: deviceID, legacyDeviceID: nil, source: self)
-
-        var desc: CMVideoFormatDescription?
-        CMVideoFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            codecType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            width: Int32(width),
-            height: Int32(height),
-            extensions: nil,
-            formatDescriptionOut: &desc
-        )
-        self.formatDescription = desc!
-
-        let format = CMIOExtensionStreamFormat(
-            formatDescription: formatDescription,
-            maxFrameDuration: CMTime(value: 1, timescale: 30),
-            minFrameDuration: CMTime(value: 1, timescale: 60),
-            validFrameDurations: nil
-        )
-        let streamID = UUID(uuidString: "7B10B4A1-8E4E-42B7-A61A-4F0F2B901102")!
-        self.streamSource = LunaStreamSource(
-            localizedName: "LunaBridge Video",
-            streamID: streamID,
-            streamFormat: format,
-            device: device
-        )
-        do {
-            try device.addStream(streamSource.stream)
-        } catch {
-            logger.error("Failed adding CMIO stream: \(error.localizedDescription)")
-        }
+        device = CMIOExtensionDevice(localizedName: localizedName, deviceID: UUID(uuidString: "7B10B4A1-8E4E-42B7-A61A-4F0F2B901101")!, legacyDeviceID: nil, source: self)
+        CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, width: Int32(width), height: Int32(height), extensions: nil, formatDescriptionOut: &formatDesc)
+        let fmt = CMIOExtensionStreamFormat(formatDescription: formatDesc, maxFrameDuration: CMTime(value: 1, timescale: 30), minFrameDuration: CMTime(value: 1, timescale: 60), validFrameDurations: nil)
+        streamSource = LunaStreamSource(name: "LunaBridge Video", streamID: UUID(uuidString: "7B10B4A1-8E4E-42B7-A61A-4F0F2B901102")!, format: fmt, device: device)
+        try? device.addStream(streamSource.stream)
     }
 
-    var availableProperties: Set<CMIOExtensionProperty> {
-        [.deviceTransportType, .deviceModel]
-    }
-
+    var availableProperties: Set<CMIOExtensionProperty> { [.deviceTransportType, .deviceModel] }
     func deviceProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionDeviceProperties {
-        let props = CMIOExtensionDeviceProperties(dictionary: [:])
-        if properties.contains(.deviceTransportType) {
-            props.transportType = 0x76697274 // kIOAudioDeviceTransportTypeVirtual ('virt')
-        }
-        if properties.contains(.deviceModel) {
-            props.model = "LunaBridge Virtual Camera"
-        }
-        return props
+        let p = CMIOExtensionDeviceProperties(dictionary: [:])
+        if properties.contains(.deviceTransportType) { p.transportType = 0x76697274 }
+        if properties.contains(.deviceModel) { p.model = "LunaBridge Virtual Camera" }
+        return p
     }
-
     func setDeviceProperties(_ deviceProperties: CMIOExtensionDeviceProperties) throws {}
 
     func startStreaming() {
-        lock.lock()
-        streamingClients += 1
-        let shouldStart = (streamingClients == 1)
-        lock.unlock()
-        guard shouldStart else { return }
-
-        loopbackClient.start()
+        lock.lock(); clients += 1; let start = (clients == 1); lock.unlock()
+        guard start else { return }
+        loopback.start()
         let src = DispatchSource.makeTimerSource(queue: timerQueue)
         src.schedule(deadline: .now(), repeating: .nanoseconds(33_333_333), leeway: .milliseconds(2))
-        src.setEventHandler { [weak self] in
-            self?.emitFrame()
-        }
-        timer = src
-        src.resume()
+        src.setEventHandler { [weak self] in self?.emitFrame() }
+        timer = src; src.resume()
     }
 
     func stopStreaming() {
-        lock.lock()
-        streamingClients = max(0, streamingClients - 1)
-        let shouldStop = (streamingClients == 0)
-        lock.unlock()
-        if shouldStop {
-            timer?.cancel()
-            timer = nil
-            loopbackClient.stop()
-        }
+        lock.lock(); clients = max(0, clients - 1); let stop = (clients == 0); lock.unlock()
+        if stop { timer?.cancel(); timer = nil; loopback.stop() }
     }
 
-    private func ensureStandbyPixelBuffer() -> CVPixelBuffer? {
-        if let existing = standbyBuffer { return existing }
+    private func makePixelBuffer(width w: Int, height h: Int, stride s: Int, data: Data) -> CVPixelBuffer? {
+        if pool == nil || poolW != w || poolH != h {
+            let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h, kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
+            pool = nil
+            if CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool) == kCVReturnSuccess { poolW = w; poolH = h }
+        }
         var pb: CVPixelBuffer?
-        let attrs: [String: Any] = [
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-        ]
-        CVPixelBufferCreate(
-            kCFAllocatorDefault,
-            width,
-            height,
-            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            attrs as CFDictionary,
-            &pb
-        )
-        guard let buf = pb else { return nil }
-        CVPixelBufferLockBaseAddress(buf, [])
-        if let yPlane = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
-            let yStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
-            memset(yPlane, 24, yStride * height)
-        }
-        if let uvPlane = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
-            let uvStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
-            memset(uvPlane, 128, uvStride * (height / 2))
-        }
-        CVPixelBufferUnlockBaseAddress(buf, [])
-        standbyBuffer = buf
-        return buf
-    }
-
-    private func ensurePool(width frameWidth: Int, height frameHeight: Int) -> CVPixelBufferPool? {
-        if let existing = pixelBufferPool, poolWidth == frameWidth, poolHeight == frameHeight {
-            return existing
-        }
-        let attrs: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            kCVPixelBufferWidthKey as String: frameWidth,
-            kCVPixelBufferHeightKey as String: frameHeight,
-            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-        ]
-        var pool: CVPixelBufferPool?
-        let status = CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
-        guard status == kCVReturnSuccess, let validPool = pool else { return nil }
-        pixelBufferPool = validPool
-        poolWidth = frameWidth
-        poolHeight = frameHeight
-        return validPool
-    }
-
-    private func buildPixelBufferFromNV12(width frameWidth: Int, height frameHeight: Int, stride srcStride: Int, data: Data) -> CVPixelBuffer? {
-        var pb: CVPixelBuffer?
-        if let pool = ensurePool(width: frameWidth, height: frameHeight) {
-            CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb)
-        }
-        if pb == nil {
-            let attrs: [String: Any] = [
-                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
-            ]
-            let status = CVPixelBufferCreate(
-                kCFAllocatorDefault,
-                frameWidth,
-                frameHeight,
-                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                attrs as CFDictionary,
-                &pb
-            )
-            guard status == kCVReturnSuccess else { return nil }
-        }
+        if let p = pool { CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, p, &pb) }
         guard let buf = pb else { return nil }
         CVPixelBufferLockBaseAddress(buf, [])
         data.withUnsafeBytes { raw in
-            guard let srcBase = raw.baseAddress else { return }
+            guard let src = raw.baseAddress else { return }
             if let yDst = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
-                let dstStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
-                let copyRow = min(dstStride, srcStride)
-                for row in 0..<frameHeight {
-                    memcpy(yDst.advanced(by: row * dstStride), srcBase.advanced(by: row * srcStride), copyRow)
-                }
+                let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
+                let copyW = min(dStride, s)
+                for r in 0..<h { memcpy(yDst.advanced(by: r * dStride), src.advanced(by: r * s), copyW) }
             }
             if let uvDst = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
-                let dstStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
-                let copyRow = min(dstStride, srcStride)
-                let yBytes = srcStride * frameHeight
-                let uvRows = frameHeight / 2
-                for row in 0..<uvRows {
-                    if yBytes + row * srcStride + copyRow <= data.count {
-                        memcpy(uvDst.advanced(by: row * dstStride), srcBase.advanced(by: yBytes + row * srcStride), copyRow)
-                    }
+                let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1), copyW = min(dStride, s), yB = s * h
+                for r in 0..<(h / 2) where yB + r * s + copyW <= data.count {
+                    memcpy(uvDst.advanced(by: r * dStride), src.advanced(by: yB + r * s), copyW)
                 }
             }
         }
@@ -381,70 +178,45 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
         return buf
     }
 
-    private func emitFrame() {
-        var pixelBuffer: CVPixelBuffer?
-        if let frame = loopbackClient.currentFrame() {
-            if frame.seq != 0, frame.seq == cachedSeq, let existing = cachedPixelBuffer {
-                pixelBuffer = existing
-            } else if let built = buildPixelBufferFromNV12(
-                width: frame.width,
-                height: frame.height,
-                stride: frame.width,
-                data: frame.nv12
-            ) {
-                cachedSeq = frame.seq
-                cachedPixelBuffer = built
-                pixelBuffer = built
-            }
-        } else if let meta = ringReader.readLatestNV12(into: &nv12Scratch) {
-            let seqU = UInt64(bitPattern: meta.writeSeq)
-            if seqU != 0, seqU == cachedSeq, let existing = cachedPixelBuffer {
-                pixelBuffer = existing
-            } else if let built = buildPixelBufferFromNV12(
-                width: meta.width,
-                height: meta.height,
-                stride: meta.stride,
-                data: nv12Scratch
-            ) {
-                cachedSeq = seqU
-                cachedPixelBuffer = built
-                pixelBuffer = built
-            }
+    private func standby() -> CVPixelBuffer? {
+        if let ex = standbyBuffer { return ex }
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary, &pb)
+        if let buf = pb {
+            CVPixelBufferLockBaseAddress(buf, [])
+            if let y = CVPixelBufferGetBaseAddressOfPlane(buf, 0) { memset(y, 20, CVPixelBufferGetBytesPerRowOfPlane(buf, 0) * height) }
+            if let uv = CVPixelBufferGetBaseAddressOfPlane(buf, 1) { memset(uv, 128, CVPixelBufferGetBytesPerRowOfPlane(buf, 1) * (height / 2)) }
+            CVPixelBufferUnlockBaseAddress(buf, [])
+            standbyBuffer = buf
         }
-        if pixelBuffer == nil {
-            pixelBuffer = ensureStandbyPixelBuffer()
-        }
-        guard let pb = pixelBuffer else { return }
+        return standbyBuffer
+    }
 
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 30),
-            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
-            decodeTimeStamp: .invalid
-        )
-        var sample: CMSampleBuffer?
-        var desc = formatDescription
-        if CVPixelBufferGetWidth(pb) != width || CVPixelBufferGetHeight(pb) != height {
-            var dynamicDesc: CMVideoFormatDescription?
-            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, formatDescriptionOut: &dynamicDesc)
-            if let d = dynamicDesc { desc = d }
+    private func emitFrame() {
+        var pb: CVPixelBuffer?
+        if let meta = ringReader.readLatestNV12(into: &nv12Scratch) {
+            let seq = UInt64(bitPattern: meta.writeSeq)
+            if seq != 0 && seq == cachedSeq, let ex = cachedPB { pb = ex }
+            else if let built = makePixelBuffer(width: meta.width, height: meta.height, stride: meta.stride, data: nv12Scratch) {
+                cachedSeq = seq; cachedPB = built; pb = built
+            }
+        } else if let f = loopback.current() {
+            if f.seq != 0 && f.seq == cachedSeq, let ex = cachedPB { pb = ex }
+            else if let built = makePixelBuffer(width: f.width, height: f.height, stride: f.width, data: f.nv12) {
+                cachedSeq = f.seq; cachedPB = built; pb = built
+            }
+        } else {
+            pb = cachedPB ?? standby()
         }
-        guard let validDesc = desc else { return }
-        let err = CMSampleBufferCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pb,
-            dataReady: true,
-            makeDataReadyCallback: nil,
-            refcon: nil,
-            formatDescription: validDesc,
-            sampleTiming: &timing,
-            sampleBufferOut: &sample
-        )
-        if err == noErr, let sbuf = sample {
-            streamSource.stream.send(
-                sbuf,
-                discontinuity: [],
-                hostTimeInNanoseconds: UInt64(timing.presentationTimeStamp.seconds * 1_000_000_000)
-            )
+        guard let buf = pb else { return }
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30), presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        var desc = formatDesc
+        if CVPixelBufferGetWidth(buf) != width || CVPixelBufferGetHeight(buf) != height {
+            CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buf, formatDescriptionOut: &desc)
+        }
+        var sample: CMSampleBuffer?
+        if let d = desc, CMSampleBufferCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buf, dataReady: true, makeDataReadyCallback: nil, refcon: nil, formatDescription: d, sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sbuf = sample {
+            streamSource.stream.send(sbuf, discontinuity: [], hostTimeInNanoseconds: UInt64(timing.presentationTimeStamp.seconds * 1_000_000_000))
         }
     }
 }
@@ -452,33 +224,20 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
 final class LunaProviderSource: NSObject, CMIOExtensionProviderSource {
     private(set) var provider: CMIOExtensionProvider!
     private var deviceSource: LunaDeviceSource!
-
     init(clientQueue: DispatchQueue?) {
         super.init()
-        self.provider = CMIOExtensionProvider(source: self, clientQueue: clientQueue)
-        self.deviceSource = LunaDeviceSource(localizedName: "LunaBridge Virtual Camera")
-        do {
-            try provider.addDevice(deviceSource.device)
-        } catch {
-            logger.error("Failed adding CMIO device: \(error.localizedDescription)")
-        }
+        provider = CMIOExtensionProvider(source: self, clientQueue: clientQueue)
+        deviceSource = LunaDeviceSource(localizedName: "LunaBridge Virtual Camera")
+        try? provider.addDevice(deviceSource.device)
     }
-
     func connect(to client: CMIOExtensionClient) throws {}
     func disconnect(from client: CMIOExtensionClient) {}
-
-    var availableProperties: Set<CMIOExtensionProperty> {
-        [.providerManufacturer]
-    }
-
+    var availableProperties: Set<CMIOExtensionProperty> { [.providerManufacturer] }
     func providerProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionProviderProperties {
-        let props = CMIOExtensionProviderProperties(dictionary: [:])
-        if properties.contains(.providerManufacturer) {
-            props.manufacturer = "LunaBridge Open Source"
-        }
-        return props
+        let p = CMIOExtensionProviderProperties(dictionary: [:])
+        if properties.contains(.providerManufacturer) { p.manufacturer = "LunaBridge Open Source" }
+        return p
     }
-
     func setProviderProperties(_ providerProperties: CMIOExtensionProviderProperties) throws {}
 }
 

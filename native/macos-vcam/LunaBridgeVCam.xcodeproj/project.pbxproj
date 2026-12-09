@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		A10000010000000000000001 /* LunaBridgeHostApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* LunaBridgeHostApp.swift */; };
+		A10000010000000000000001 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000120000000000000012 /* DesignTokens.swift */; };
 		A10000020000000000000002 /* LunaCameraProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000020000000000000002 /* LunaCameraProvider.swift */; };
 		A10000030000000000000003 /* RingReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000003 /* RingReader.swift */; };
 		A10000040000000000000004 /* LunaBridgeCameraExtension.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = C10000020000000000000002 /* LunaBridgeCameraExtension.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -15,6 +15,14 @@
 		A10000060000000000000006 /* CoreMediaIO.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000090000000000000009 /* CoreMediaIO.framework */; };
 		A10000070000000000000007 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000100000000000000010 /* CoreMedia.framework */; };
 		A10000080000000000000008 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000110000000000000011 /* CoreVideo.framework */; };
+		A10000090000000000000009 /* CameraStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000130000000000000013 /* CameraStore.swift */; };
+		A10000100000000000000010 /* MetalNV12View.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000140000000000000014 /* MetalNV12View.swift */; };
+		A10000110000000000000011 /* MenuBarPopoverView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000150000000000000015 /* MenuBarPopoverView.swift */; };
+		A10000120000000000000012 /* StageWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000160000000000000016 /* StageWindowView.swift */; };
+		A10000130000000000000013 /* LunaBridgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000170000000000000017 /* LunaBridgeApp.swift */; };
+		A10000140000000000000014 /* RingReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000030000000000000003 /* RingReader.swift */; };
+		A10000150000000000000015 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000180000000000000018 /* Metal.framework */; };
+		A10000160000000000000016 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B10000190000000000000019 /* MetalKit.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -42,7 +50,6 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		B10000010000000000000001 /* LunaBridgeHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LunaBridgeHostApp.swift; sourceTree = "<group>"; };
 		B10000020000000000000002 /* LunaCameraProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LunaCameraProvider.swift; sourceTree = "<group>"; };
 		B10000030000000000000003 /* RingReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RingReader.swift; sourceTree = "<group>"; };
 		B10000040000000000000004 /* Host-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Host-Info.plist"; sourceTree = "<group>"; };
@@ -53,6 +60,14 @@
 		B10000090000000000000009 /* CoreMediaIO.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMediaIO.framework; path = System/Library/Frameworks/CoreMediaIO.framework; sourceTree = SDKROOT; };
 		B10000100000000000000010 /* CoreMedia.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreMedia.framework; path = System/Library/Frameworks/CoreMedia.framework; sourceTree = SDKROOT; };
 		B10000110000000000000011 /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
+		B10000120000000000000012 /* DesignTokens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignTokens.swift; sourceTree = "<group>"; };
+		B10000130000000000000013 /* CameraStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraStore.swift; sourceTree = "<group>"; };
+		B10000140000000000000014 /* MetalNV12View.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalNV12View.swift; sourceTree = "<group>"; };
+		B10000150000000000000015 /* MenuBarPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarPopoverView.swift; sourceTree = "<group>"; };
+		B10000160000000000000016 /* StageWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StageWindowView.swift; sourceTree = "<group>"; };
+		B10000170000000000000017 /* LunaBridgeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LunaBridgeApp.swift; sourceTree = "<group>"; };
+		B10000180000000000000018 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		B10000190000000000000019 /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
 		C10000010000000000000001 /* LunaBridge Virtual Camera.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "LunaBridge Virtual Camera.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		C10000020000000000000002 /* LunaBridgeCameraExtension.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = LunaBridgeCameraExtension.systemextension; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -63,6 +78,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000050000000000000005 /* SystemExtensions.framework in Frameworks */,
+				A10000150000000000000015 /* Metal.framework in Frameworks */,
+				A10000160000000000000016 /* MetalKit.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -82,7 +99,7 @@
 		G10000010000000000000001 = {
 			isa = PBXGroup;
 			children = (
-				B10000010000000000000001 /* LunaBridgeHostApp.swift */,
+				G10000040000000000000004 /* App */,
 				B10000020000000000000002 /* LunaCameraProvider.swift */,
 				B10000030000000000000003 /* RingReader.swift */,
 				B10000040000000000000004 /* Host-Info.plist */,
@@ -94,6 +111,19 @@
 			);
 			sourceTree = "<group>";
 		};
+		G10000040000000000000004 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				B10000120000000000000012 /* DesignTokens.swift */,
+				B10000130000000000000013 /* CameraStore.swift */,
+				B10000140000000000000014 /* MetalNV12View.swift */,
+				B10000150000000000000015 /* MenuBarPopoverView.swift */,
+				B10000160000000000000016 /* StageWindowView.swift */,
+				B10000170000000000000017 /* LunaBridgeApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
 		G10000020000000000000002 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -101,6 +131,8 @@
 				B10000090000000000000009 /* CoreMediaIO.framework */,
 				B10000100000000000000010 /* CoreMedia.framework */,
 				B10000110000000000000011 /* CoreVideo.framework */,
+				B10000180000000000000018 /* Metal.framework */,
+				B10000190000000000000019 /* MetalKit.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -184,7 +216,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A10000010000000000000001 /* LunaBridgeHostApp.swift in Sources */,
+				A10000010000000000000001 /* DesignTokens.swift in Sources */,
+				A10000090000000000000009 /* CameraStore.swift in Sources */,
+				A10000100000000000000010 /* MetalNV12View.swift in Sources */,
+				A10000110000000000000011 /* MenuBarPopoverView.swift in Sources */,
+				A10000120000000000000012 /* StageWindowView.swift in Sources */,
+				A10000130000000000000013 /* LunaBridgeApp.swift in Sources */,
+				A10000140000000000000014 /* RingReader.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -216,7 +254,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_HARDENED_RUNTIME = YES;
 				LUNABRIDGE_HOST_BUNDLE_ID = org.lunabridge.vcam;
-				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -232,7 +270,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				ENABLE_HARDENED_RUNTIME = YES;
 				LUNABRIDGE_HOST_BUNDLE_ID = org.lunabridge.vcam;
-				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				SDKROOT = macosx;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;

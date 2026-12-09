@@ -6,6 +6,8 @@ packages/*/build/
 cmd/*/build/
 *.o
 .DS_Store
+xcuserdata/
+*.xcuserstate
 __pycache__/
 *.pyc
 lunabridge-replay-*.hevc

@@ -148,7 +148,6 @@ data VideoFrameEvent(val au: Bytes, val timestampMs: U64)
 fun CameraLinkState.poll(
   &mut this,
   parser: &mut Ucd2StreamParser,
-  clips: &mut Buf<LunaClipInfo>,
   recordingFileOut: &mut Buf<U8>,
   seq: &mut SeqGen,
   timeoutMs: U64
@@ -205,7 +204,7 @@ fun CameraLinkState.poll(
         } else if (fr.frameType == UCD2_TYPE_MESSAGE) {
           val msg = lunaParseMessage(fr)
           if (msg.ok) {
-            this.handleMessage(msg, clips, recordingFileOut)
+            this.handleMessage(msg, recordingFileOut)
           }
         }
       }
@@ -217,7 +216,6 @@ fun CameraLinkState.poll(
 fun CameraLinkState.handleMessage(
   &mut this,
   msg: &LunaMessage,
-  clips: &mut Buf<LunaClipInfo>,
   recordingFileOut: &mut Buf<U8>
 ) {
   val code = msg.code
@@ -279,12 +277,6 @@ fun CameraLinkState.handleMessage(
       this = this.copy(recording = false)
       recordingFileOut.truncate(0u64)
       recordingFileOut.append(stopped.utf8)
-    }
-    val fl = tryParseFileList(msg.payload)
-    if (fl.ok && fl.entries.len > 0u64) {
-      val grp = groupClipEntries(fl.entries)
-      clips.truncate(0u64)
-      for (i in 0u64 until grp.len) { clips.push(grp[i].share()) }
     }
   }
 }

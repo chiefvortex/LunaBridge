@@ -39,15 +39,6 @@ uint64_t luna_v4l2_open(uint64_t seq, const uint8_t *dev, uint64_t dev_len,
 uint64_t luna_v4l2_write(uint64_t seq, uint64_t h, const uint8_t *nv12, uint64_t len);
 uint64_t luna_v4l2_close(uint64_t seq, uint64_t h);
 
-/* Dynamic NDI v5 runtime loader */
-uint64_t luna_ndi_init(uint64_t seq);
-uint64_t luna_ndi_create_sender(uint64_t seq, const uint8_t *name, uint64_t name_len);
-uint64_t luna_ndi_send_nv12(uint64_t seq, uint64_t h, const uint8_t *nv12, uint64_t len,
-                            uint32_t width, uint32_t height, uint32_t stride,
-                            uint32_t fps_num, uint32_t fps_den);
-uint64_t luna_ndi_get_tally(uint64_t seq, uint64_t h);
-uint64_t luna_ndi_destroy_sender(uint64_t seq, uint64_t h);
-
 /* OS & file helpers */
 uint64_t luna_os_kind(uint64_t seq);
 uint64_t luna_sleep_ms(uint64_t seq, uint64_t ms);

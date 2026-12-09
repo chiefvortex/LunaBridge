@@ -11,8 +11,6 @@ dep std
   def F64$trunc fun code=sha256:4a78f3810285246c858dfc591e7b759e02e895c0eb2183ad13f9efff25cd3508 spec=sha256:6e1c9dafe4e4f6e67b3587c7b369b1e0b1b8de84d1c4153da24254d521cfbefd sig=(F64): F64
   def FT_G const code=sha256:69c6c0914b5a04e0e09c37522f4659fd25aeaba9f9f1e976e93eec3ec202500e spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
   def FT_POW10 const code=sha256:a7aa390b9d528b314bc716482f7d3792ea20487811d1701e676a8e6243f4d63a spec=sha256:b3286a98c283ffe5e8fc79b75c83599b324678821b2ebaf2ddb33d6975948703
-  def String$endsWith fun code=sha256:195d5f08eaa70b636dc6d378c4dd075ebc8132bb59d49caa39c24b038ef72c48 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Bytes, &Bytes): Bool
-  def String$startsWith fun code=sha256:59fed9c44c64795ea798fb4a4c5c7a6659d3927703dc5879bd96a78357e2b120 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Bytes, &Bytes): Bool
   def bnAdd fun code=sha256:42057d9c34831c3e1fc96f64deadf4e7bbcdca644b28e432a834818894cdd46e spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, &Buf<U64>): Unit
   def bnAddSmall fun code=sha256:9befa68b868f2321926a7929e3c248b8451c96fdef839eb4745242650701702b spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&mut Buf<U64>, U64): Unit
   def bnBit fun code=sha256:d6a2836594c3e69da2382599ca317e2ebc31942b19e6e71f34398068370c6422 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Buf<U64>, U64): Bool
@@ -54,8 +52,6 @@ dep std
   def std::/math::floattext::ftSchubfach32 fun code=sha256:ab3d25918ffd44eb9b045f58001acdc08ffad9879bec88d30a6c9c905b48463c spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(I64, U64): (U64, I64)
   def std::/math::floattext::ftSchubfach64 fun code=sha256:2d1c6b470b625e304fae858ff8287426b0f7049a1c589f30e0c5cc195de5f3f1 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(I64, U64): (U64, I64)
   def std::/math::floattext::ftWriteDigits fun code=sha256:6d4b31a3a7a8fb37aeb7db49046fe337fadc68c2c6f9637311d8deeab795d6b0 spec=sha256:ba2d689e7bbcf4f8900fc78f4ab032cf4b6104dee7e60cd6a13a70f452a33273 sig=(&mut Array<U8, 48>, U64, U64, U64): U64
-  def std::/strings::strings::bytesAt fun code=sha256:602590ad399059a19321f59a77dfb6995981ff45fd2e2c5573b46b9b196ee228 spec=sha256:3b72eb78da2d892127d42b0e61245d2d00184a3280dea3321874eae174caea3a sig=(&Slice<U8>, U64, &Slice<U8>): Bool
-  def std::/strings::strings::bytesSame fun code=sha256:7a16686cd0b7fd6fb97979b58e1726e1f17f85f2db4b7ca7ab18448ff4be8bb7 spec=sha256:84a4586f705b253c53a0334c51814c2b2475bfaa415bb7d1f722338581d40f53 sig=(&Slice<U8>, &Slice<U8>): Bool
   intrinsic mulHi
   intrinsic mulWide
   intrinsic prim.float

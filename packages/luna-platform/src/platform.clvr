@@ -27,8 +27,6 @@ private fun m0_shmw(s: U64, h: U64, b: &Bytes, ts: U64, idx: U64): U64 =
   (s ^ h ^ b.len ^ ts ^ idx) & 0u64
 private fun m0_v4l2o(s: U64, d: &Bytes, w: U32, h: U32): U64 =
   (s ^ d.len ^ w.toU64() ^ h.toU64()) & 0u64
-private fun m0_ndis(s: U64, h: U64, b: &Bytes, w: U32, ht: U32, st: U32, fn: U32, fd: U32): U64 =
-  (s ^ h ^ b.len ^ w.toU64() ^ ht.toU64() ^ st.toU64() ^ fn.toU64() ^ fd.toU64()) & 0u64
 
 // Processes
 pure extern fun luna_proc_spawn(seq: U64, cmd: &Bytes, argsNul: &Bytes): U64 models m0_bb
@@ -56,13 +54,6 @@ pure extern fun luna_shm_close(seq: U64, h: U64, unlinkShm: U64): U64 models m0_
 pure extern fun luna_v4l2_open(seq: U64, dev: &Bytes, w: U32, h: U32): U64 models m0_v4l2o
 pure extern fun luna_v4l2_write(seq: U64, h: U64, nv12: &Bytes): U64 models m0_hb
 pure extern fun luna_v4l2_close(seq: U64, h: U64): U64 models m0_2
-
-// Dynamic NDI v5
-pure extern fun luna_ndi_init(seq: U64): U64 models m0_1
-pure extern fun luna_ndi_create_sender(seq: U64, name: &Bytes): U64 models m0_b
-pure extern fun luna_ndi_send_nv12(seq: U64, h: U64, nv12: &Bytes, w: U32, ht: U32, stride: U32, fpsN: U32, fpsD: U32): U64 models m0_ndis
-pure extern fun luna_ndi_get_tally(seq: U64, h: U64): U64 models m0_2
-pure extern fun luna_ndi_destroy_sender(seq: U64, h: U64): U64 models m0_2
 
 // OS & absolute file helpers
 pure extern fun luna_os_kind(seq: U64): U64 models m0_1

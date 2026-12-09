@@ -38,6 +38,14 @@ fun LunaStorageState.ready(&this): Bool = this.ok && this.cardState == CARD_STAT
 
 data LunaTemperatureInfo(val ok: Bool, val state: U64, val valueC: I32, val tag: U64)
 data LunaRemainInfo(val ok: Bool, val recordingSeconds: U64, val photos: U64)
+data LunaStreamInfo(val ok: Bool, val width: U32, val height: U32, val fps: U32)
+
+fun tryParseStreamInfo(payload: &Bytes): LunaStreamInfo {
+  val w = protoGetVarintField(payload, 2u32) ?: return LunaStreamInfo(false, 0u32, 0u32, 0u32)
+  val h = protoGetVarintField(payload, 3u32) ?: 0u64
+  val rate = protoGetVarintField(payload, 4u32) ?: 30u64
+  LunaStreamInfo(w > 0u64 && h > 0u64, w.truncU32(), h.truncU32(), rate.truncU32())
+}
 
 fun buildGetStorageBody(location: U64): Bytes {
   var out = Bytes()

@@ -13,41 +13,54 @@ if [ -z "${TEAM_ID}" ]; then
     | head -n 1 || true)"
 fi
 
-if [ -z "${TEAM_ID}" ]; then
-  echo "[lunabridge] No Apple Development signing identity found in Keychain." >&2
-  echo "[lunabridge] Sign into Xcode -> Settings -> Accounts with your Apple Developer account, then re-run:" >&2
-  echo "  bash native/macos-vcam/build-vcam.sh" >&2
-  echo "  # or pass explicit team/bundle prefix:" >&2
-  echo "  DEVELOPMENT_TEAM=YOURTEAMID LUNABRIDGE_HOST_BUNDLE_ID=com.yourorg.lunabridgevcam bash native/macos-vcam/build-vcam.sh" >&2
-  exit 1
+bundle_helpers() {
+  local app_path="$1"
+  mkdir -p "${app_path}/Contents/Helpers"
+  for bin in lunabridge-daemon luna-vt-decode luna-ble-macos; do
+    if [ -f "${REPO_ROOT}/build/${bin}" ]; then
+      cp -f "${REPO_ROOT}/build/${bin}" "${app_path}/Contents/Helpers/${bin}"
+      chmod +x "${app_path}/Contents/Helpers/${bin}"
+    fi
+  done
+}
+
+if [ -n "${TEAM_ID}" ]; then
+  HOST_BUNDLE_ID="${LUNABRIDGE_HOST_BUNDLE_ID:-com.${TEAM_ID}.lunabridgevcam}"
+  HOST_BUNDLE_ID="$(printf '%s' "${HOST_BUNDLE_ID}" | tr '[:upper:]' '[:lower:]')"
+  echo "[lunabridge] Building & signing LunaBridge.app (Team=${TEAM_ID}, BundleID=${HOST_BUNDLE_ID})..."
+  xcodebuild \
+    -project "${PROJ}" \
+    -scheme LunaBridgeVirtualCamera \
+    -configuration Release \
+    -derivedDataPath "${DERIVED}" \
+    DEVELOPMENT_TEAM="${TEAM_ID}" \
+    LUNABRIDGE_HOST_BUNDLE_ID="${HOST_BUNDLE_ID}" \
+    -allowProvisioningUpdates \
+    build
+  APP_PATH="${DERIVED}/Build/Products/Release/LunaBridge Virtual Camera.app"
+  bundle_helpers "${APP_PATH}"
+  # Re-sign inside-out after bundling Contents/Helpers
+  SIGN_ID="$(security find-identity -v -p codesigning | grep "${TEAM_ID}" | head -n 1 | awk -F'"' '{print $2}')"
+  if [ -n "${SIGN_ID}" ]; then
+    codesign --force --options runtime --sign "${SIGN_ID}" "${APP_PATH}/Contents/Helpers/"*
+    codesign --force --preserve-metadata=entitlements --options runtime --sign "${SIGN_ID}" "${APP_PATH}"
+  fi
+else
+  echo "[lunabridge] No Apple Development cert in Keychain -> building self-contained unsigned LunaBridge.app (preview + menu bar works; CMIOExtension requires an Apple Development cert)."
+  xcodebuild \
+    -project "${PROJ}" \
+    -scheme LunaBridgeVirtualCamera \
+    -configuration Release \
+    -derivedDataPath "${DERIVED}" \
+    CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+    build
+  APP_PATH="${DERIVED}/Build/Products/Release/LunaBridge Virtual Camera.app"
+  bundle_helpers "${APP_PATH}"
+  codesign --force --deep --sign - "${APP_PATH}"
 fi
 
-HOST_BUNDLE_ID="${LUNABRIDGE_HOST_BUNDLE_ID:-com.${TEAM_ID}.lunabridgevcam}"
-HOST_BUNDLE_ID="$(printf '%s' "${HOST_BUNDLE_ID}" | tr '[:upper:]' '[:lower:]')"
-
-echo "[lunabridge] Building & signing LunaBridge Virtual Camera (Team=${TEAM_ID}, BundleID=${HOST_BUNDLE_ID})..."
-
-xcodebuild \
-  -project "${PROJ}" \
-  -scheme LunaBridgeVirtualCamera \
-  -configuration Release \
-  -derivedDataPath "${DERIVED}" \
-  DEVELOPMENT_TEAM="${TEAM_ID}" \
-  LUNABRIDGE_HOST_BUNDLE_ID="${HOST_BUNDLE_ID}" \
-  -allowProvisioningUpdates \
-  build
-
-APP_PATH="${DERIVED}/Build/Products/Release/LunaBridge Virtual Camera.app"
-if [ ! -d "${APP_PATH}" ]; then
-  echo "[lunabridge] Expected app not found at ${APP_PATH}" >&2
-  exit 1
-fi
-
-mkdir -p /Applications >/dev/null 2>&1 || true
-DEST_APP="/Applications/LunaBridge Virtual Camera.app"
+DEST_APP="/Applications/LunaBridge.app"
 rm -rf "${DEST_APP}"
 cp -R "${APP_PATH}" "${DEST_APP}"
-
 echo "[lunabridge] Installed: ${DEST_APP}"
-echo "[lunabridge] Launching host app to register CoreMediaIO Camera Extension..."
 open "${DEST_APP}"

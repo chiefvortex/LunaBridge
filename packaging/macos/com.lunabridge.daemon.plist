@@ -14,8 +14,6 @@
 		<string>--decoder</string>
 		<string>auto</string>
 		<string>--auto-connect</string>
-		<string>--webui</string>
-		<string>/usr/local/share/lunabridge/index.html</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

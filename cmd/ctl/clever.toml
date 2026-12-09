@@ -1,6 +1,0 @@
-[package]
-name = "lunabridge.ctl.cmd"
-
-[deps]
-"luna.daemon" = { path = "../../packages/luna-daemon", caps = ["Out", "Net", "extern"] }
-std = { hash = "sha256:bdfa5f3e8dda90aaf7f13e9cc8389dcbdacb8363f1dd11c4f6ea02c66c6e730a", caps = [] }

@@ -24,6 +24,10 @@
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Discovers and wakes nearby Insta360 Luna Ultra cameras automatically over Bluetooth.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Streams live video and gimbal controls from your Insta360 Luna Ultra camera over its local Wi-Fi network.</string>
 	<key>NSSystemExtensionUsageDescription</key>
 	<string>Installs the LunaBridge Virtual Camera CoreMediaIO extension so Zoom, Meet, OBS, and FaceTime can use your Insta360 Luna Ultra.</string>
 </dict>
