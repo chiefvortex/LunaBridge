@@ -63,6 +63,13 @@ fun main(io: Io) {
   val laptopPorts = "Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: aa:bb:cc:dd:ee:ff\n"
   assertTrue(err, parseMacWifiDevice(laptopPorts) == "en0", b"parseMacWifiDevice MacBook en0 failed")
 
+  val staResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/station", "", b"{\"mode\":\"sta\",\"ip\":\"192.168.1.54\",\"connectNow\":false}"))
+  assertTrue(err, staResp.statusCode == 200u32 && eng.config.cameraIp == "192.168.1.54", b"/api/station sta IP update failed")
+  val wifiCur = eng.handleHttp(seq, rng, HttpRequest("GET", "/api/wifi/current", "", Bytes()))
+  assertTrue(err, wifiCur.statusCode == 200u32 && findBytes(wifiCur.body, b"\"stationMode\":true", 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"/api/wifi/current stationMode failed")
+  val apResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/station", "", b"{\"mode\":\"ap\"}"))
+  assertTrue(err, apResp.statusCode == 200u32 && eng.config.cameraIp == "192.168.42.1", b"/api/station ap reset failed")
+
   val discResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/disconnect", "", b"{}"))
   assertTrue(err, discResp.statusCode == 200u32, b"/api/disconnect failed")
 

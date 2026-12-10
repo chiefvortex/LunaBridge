@@ -188,6 +188,34 @@ fun testTrackingAndBle(err: &mut Out) {
   cl.skip("CC:DD", "Luna B")
   val best2 = cl.strongest()
   assertTrue(err, best2 != null && best2.address == "AA:BB", b"BLE skip falls back to next")
+
+  // Station Mode wire codecs (cmd 147 SetWifiMode, cmd 112 SetWifiConnectionInfo, notif 8232, cmd 113)
+  val modeSta = bleBuildSetWifiModeBody(WIFI_MODE_STA)
+  assertEqU64(err, protoGetVarintField(modeSta, 2u32) ?: 0u64, WIFI_MODE_STA, b"SetWifiMode STA field 2")
+  val setConn = bleBuildSetWifiConnectionInfoBody("StudioNet", "s3cr3t!")
+  val setInner = protoGetBytesField(setConn, 1u32)
+  assertTrue(err, setInner != null, b"SetWifiConnectionInfo outer field 1")
+  if (setInner != null) {
+    val s1 = protoGetBytesField(setInner, 1u32)
+    val b2 = protoGetBytesField(setInner, 2u32)
+    val p3 = protoGetBytesField(setInner, 3u32)
+    assertTrue(err, s1 != null && (String.fromUtf8(s1) ?: "") == "StudioNet", b"WifiConnectionInfo ssid field 1")
+    assertTrue(err, b2 == null, b"WifiConnectionInfo bssid field 2 omitted")
+    assertTrue(err, p3 != null && (String.fromUtf8(p3) ?: "") == "s3cr3t!", b"WifiConnectionInfo password field 3")
+  }
+  var wInfo = Bytes()
+  protoWriteBytesField(wInfo, 1u32, b"StudioNet")
+  protoWriteBytesField(wInfo, 4u32, b"192.168.1.54")
+  protoWriteVarintField(wInfo, 5u32, 0u64)
+  var notif8232 = Bytes()
+  protoWriteVarintField(notif8232, 1u32, 5u64)
+  protoWriteBytesField(notif8232, 2u32, wInfo)
+  val st8232 = bleParseStationWifiStatus(notif8232)
+  assertTrue(err, st8232.ok && st8232.resultCode == 5i64 && st8232.ssid == "StudioNet" && st8232.ipAddr == "192.168.1.54", b"notif 8232 parse")
+  var resp113 = Bytes()
+  protoWriteBytesField(resp113, 1u32, wInfo)
+  val st113 = bleParseStationWifiStatus(resp113)
+  assertTrue(err, st113.ok && st113.ipAddr == "192.168.1.54", b"cmd 113 parse")
 }
 
 fun failIf(cond: Bool, msg: &Bytes): Bytes? {

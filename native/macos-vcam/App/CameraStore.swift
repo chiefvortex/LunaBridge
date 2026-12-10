@@ -16,6 +16,7 @@ struct CameraStatus: Decodable {
     let nearby: Bool
     let nearbyName: String
     let nearbyAddr: String
+    let cameraIp: String?
     let cropMode: String
     let batteryPct: Int
     let tempC: Int
@@ -56,6 +57,8 @@ struct AppBanner: Equatable {
 final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     private let baseURL = URL(string: "http://127.0.0.1:8421")!
     private let gradeStorageKey = "lunabridge.pictureGrade"
+    private let stationSsidKey = "lunabridge.stationSsid"
+    private let stationIpKey = "lunabridge.stationIp"
     private var extensionID: String { (Bundle.main.bundleIdentifier ?? "org.lunabridge.vcam") + ".camera" }
     private var daemonProcess: Process?
     private var pollTask: Task<Void, Never>?
@@ -92,6 +95,11 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     var toastMessage: String?
     var vcamStateLabel = "Virtual Camera: Not activated"
     var vcamActive = false
+    var useStationMode = false
+    var stationSsid = "" { didSet { UserDefaults.standard.set(stationSsid, forKey: stationSsidKey) } }
+    var stationPassword = ""
+    var stationIp = "" { didSet { UserDefaults.standard.set(stationIp, forKey: stationIpKey) } }
+    var isProvisioningStation = false
 
     var isConnected: Bool { status?.connected ?? false }
     var isNearby: Bool { status?.nearby ?? false }
@@ -130,6 +138,8 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
            let saved = try? JSONDecoder().decode(PictureGrade.self, from: data) {
             grade = saved
         }
+        stationSsid = UserDefaults.standard.string(forKey: stationSsidKey) ?? ""
+        stationIp = UserDefaults.standard.string(forKey: stationIpKey) ?? ""
     }
 
     private func saveGrade() {
@@ -257,6 +267,10 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
                 if let sh = st.sharpness, (0...2).contains(sh) { cameraSharpness = sh }
                 if let af = st.afMode, [1, 3, 6].contains(af) { afMode = af }
                 if let met = st.metering, (0...1).contains(met) { metering = met }
+                if !isProvisioningStation, let ip = st.cameraIp, !ip.isEmpty, ip != "192.168.42.1" {
+                    useStationMode = true
+                    stationIp = ip
+                }
             }
 
             stallPolls = (st.connected && st.fps == 0) ? stallPolls + 1 : 0
@@ -545,6 +559,80 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         let shut = (aeMode == 3) ? (1.0 / Double(max(shutterDenom, 1))) : 0.0
         let body = "{\"aeMode\":\(aeMode),\"iso\":\(iso),\"shutter\":\(shut),\"wbKelvin\":\(wb),\"ev\":\(ev),\"colorMode\":\(cameraColorMode),\"sharpness\":\(cameraSharpness),\"afMode\":\(afMode),\"metering\":\(metering)}"
         Task { _ = try? await postJSON("api/image", body: body) }
+    }
+
+    func setNetworkMode(station: Bool) {
+        useStationMode = station
+        if station {
+            if stationSsid.isEmpty { fillCurrentMacWifi() }
+        } else {
+            switchToDirectAp(resetBle: false)
+        }
+    }
+
+    func fillCurrentMacWifi() {
+        Task {
+            guard let (data, resp) = try? await URLSession.shared.data(from: baseURL.appendingPathComponent("api/wifi/current")),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let ssid = obj["ssid"] as? String, !ssid.isEmpty else { return }
+            stationSsid = ssid
+        }
+    }
+
+    func provisionStationOverBle() {
+        let ssid = stationSsid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ssid.isEmpty else { toast("Enter your Wi-Fi SSID first"); return }
+        let pw = stationPassword
+        let fallbackIp = stationIp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: [
+            "mode": "sta",
+            "ssid": ssid,
+            "password": pw,
+            "ip": fallbackIp
+        ]), let body = String(data: payloadData, encoding: .utf8) else { return }
+
+        Task {
+            isProvisioningStation = true
+            defer { isProvisioningStation = false }
+            toast("Moving Luna Ultra to \(ssid) via BLE...")
+            guard let data = try? await postJSON("api/station", body: body),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                toast("Station provisioning failed")
+                return
+            }
+            if (obj["ok"] as? Bool) == true {
+                if let ip = obj["cameraIp"] as? String, !ip.isEmpty { stationIp = ip }
+                await fetchStatus()
+                toast("Camera on LAN (\(stationIp))")
+            } else {
+                let err = (obj["error"] as? String) ?? "failed"
+                let needsTap = (obj["needsApproval"] as? Bool) == true
+                toast(needsTap ? "Approve pairing on camera screen" : "Station join error: \(err)")
+            }
+        }
+    }
+
+    func connectStationIp() {
+        let ip = stationIp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ip.isEmpty else { toast("Enter camera LAN IP or join via BLE"); return }
+        guard let payloadData = try? JSONSerialization.data(withJSONObject: ["mode": "sta", "ip": ip]),
+              let body = String(data: payloadData, encoding: .utf8) else { return }
+        Task {
+            isProvisioningStation = true
+            defer { isProvisioningStation = false }
+            _ = try? await postJSON("api/station", body: body)
+            await fetchStatus()
+            toast(isConnected ? "Connected to \(ip)" : "Saved LAN IP \(ip)")
+        }
+    }
+
+    func switchToDirectAp(resetBle: Bool) {
+        Task {
+            _ = try? await postJSON("api/station", body: "{\"mode\":\"ap\",\"resetBle\":\(resetBle)}")
+            await fetchStatus()
+            toast("Direct Camera AP (192.168.42.1)")
+        }
     }
 
     func activateVirtualCamera() {

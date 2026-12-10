@@ -572,6 +572,36 @@ struct StageWindowView: View {
 
     @ViewBuilder
     private var rigSection: some View {
+        Section("Wi-Fi Mode") {
+            Picker("Link", selection: Binding(get: { store.useStationMode }, set: { store.setNetworkMode(station: $0) })) {
+                Text("Direct AP").tag(false)
+                Text("Same Wi-Fi").tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            if store.useStationMode {
+                HStack(spacing: 6) {
+                    TextField("Router SSID", text: $store.stationSsid)
+                    Button("Current") { store.fillCurrentMacWifi() }
+                        .controlSize(.small)
+                }
+                SecureField("Router Password", text: $store.stationPassword)
+                TextField("Camera LAN IP (auto or manual)", text: $store.stationIp)
+                HStack {
+                    Button(store.isProvisioningStation ? "Joining..." : "Join via BLE") {
+                        store.provisionStationOverBle()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(LunaTheme.Colors.accent)
+                    .disabled(store.isProvisioningStation)
+
+                    Button("Connect IP") { store.connectStationIp() }
+                        .disabled(store.isProvisioningStation || store.stationIp.isEmpty)
+                }
+            } else {
+                LabeledContent("Target", value: store.status?.cameraIp ?? "192.168.42.1")
+            }
+        }
         Section("Framing & Capture") {
             Picker("Format", selection: $store.cropMode) {
                 ForEach(resolutions, id: \.id) { Text($0.label).tag($0.id) }

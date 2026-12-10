@@ -144,6 +144,12 @@ fun DaemonEngine.tryWakeAndConnect(&mut this, seq: &mut SeqGen, rng: &mut Rng): 
   val nAddr = this.nearbyAddr.share()
   val hostCopy = this.config.cameraIp.share()
 
+  if (hostCopy != "192.168.42.1") {
+    val okLan = link.connectAndStart(parser, seq, hostCopy, this.config.port, 0u64)
+    this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cropMode.share())
+    return okLan
+  }
+
   val directIdx = findCameraIfIndex(seq, this.config.wifiIf, this.config.ifIndex, true)
   if (directIdx > 0u64 && link.connectAndStart(parser, seq, hostCopy, this.config.port, directIdx)) {
     this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cropMode.share())
@@ -333,6 +339,75 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     obj = obj.with("cropMode", jsonStr(this.cropMode.share()))
     obj = obj.with("width", jsonNum(this.decoder.width.toF64()))
     obj = obj.with("height", jsonNum(this.decoder.height.toF64()))
+    return httpJsonOk(strToBytes(obj.stringify()))
+  }
+
+  if (req.method == "GET" && req.path == "/api/wifi/current") {
+    val curSsid = queryInterfaceSsid(seq, this.config.wifiIf)
+    val ip = this.config.cameraIp.share()
+    var obj = jsonObject()
+    obj = obj.with("ok", jsonBool(true))
+    obj = obj.with("ssid", jsonStr(curSsid))
+    obj = obj.with("cameraIp", jsonStr(ip.share()))
+    obj = obj.with("stationMode", jsonBool(ip != "192.168.42.1"))
+    return httpJsonOk(strToBytes(obj.stringify()))
+  }
+
+  if (req.method == "POST" && req.path == "/api/station") {
+    val stIn = parseStationJson(req.body)
+    var link = this.link
+    var parser = this.parser.share()
+    val m = this.metrics
+    if (link.connected) { link.sendStopLiveAndDisconnect(seq) }
+
+    if (stIn.mode == "ap") {
+      if (stIn.resetBle) {
+        val targetAddr = if (this.config.bleAddr.utf8.len > 0u64) { this.config.bleAddr.share() } else { this.nearbyAddr.share() }
+        var rp = Bytes.zeros(32u64); var rn = Bytes.zeros(12u64)
+        var _f1 = rng.fill(rp); var _f2 = rng.fill(rn)
+        val _b = bleSetCameraWifiMode(seq, this.config.bleHelper, targetAddr, "LunaBridge", WIFI_MODE_AP, rp, rn)
+      }
+      val nextCfg = this.config.share().copy(cameraIp = "192.168.42.1")
+      this = DaemonEngine(nextCfg, link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share())
+      return httpJsonOk(b"{\"ok\":true,\"mode\":\"ap\",\"cameraIp\":\"192.168.42.1\",\"connected\":false}")
+    }
+
+    var targetIp = stIn.ip.share()
+    var errMsg = ""
+    var needsApproval = false
+    if (stIn.ssid.utf8.len > 0u64) {
+      val targetAddr = if (this.config.bleAddr.utf8.len > 0u64) { this.config.bleAddr.share() } else { this.nearbyAddr.share() }
+      var rp = Bytes.zeros(32u64); var rn = Bytes.zeros(12u64)
+      var _f1 = rng.fill(rp); var _f2 = rng.fill(rn)
+      val prov = bleProvisionStationWifi(seq, this.config.bleHelper, targetAddr, "LunaBridge", stIn.ssid, stIn.password, rp, rn)
+      if (prov.ok && prov.ipAddr.utf8.len > 0u64) {
+        targetIp = prov.ipAddr.share()
+        val _sl = luna_sleep_ms(seq.next(), 800u64)
+      } else {
+        errMsg = prov.error.share()
+        needsApproval = prov.needsApproval
+      }
+    }
+
+    if (targetIp.utf8.len == 0u64) {
+      this.setState(link, m)
+      var errObj = jsonObject()
+      errObj = errObj.with("ok", jsonBool(false))
+      errObj = errObj.with("error", jsonStr(if (errMsg.utf8.len > 0u64) { errMsg } else { "missing_ip_or_ssid" }))
+      errObj = errObj.with("needsApproval", jsonBool(needsApproval))
+      return httpJsonOk(strToBytes(errObj.stringify()))
+    }
+
+    val nextCfg = this.config.share().copy(cameraIp = targetIp.share())
+    if (stIn.connectNow) {
+      val _okC = link.connectAndStart(parser, seq, targetIp, nextCfg.port, 0u64)
+    }
+    this = DaemonEngine(nextCfg, link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share())
+    var obj = jsonObject()
+    obj = obj.with("ok", jsonBool(true))
+    obj = obj.with("mode", jsonStr("sta"))
+    obj = obj.with("cameraIp", jsonStr(targetIp))
+    obj = obj.with("connected", jsonBool(this.link.connected))
     return httpJsonOk(strToBytes(obj.stringify()))
   }
 

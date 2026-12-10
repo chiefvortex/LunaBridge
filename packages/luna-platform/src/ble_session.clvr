@@ -277,36 +277,57 @@ private fun bleSendEncryptedCmd(
   (proc.writeFrameChunked(seq, frame), id)
 }
 
-// Run full encrypted BLE session (P-256 ECDH + AES-128-GCM) to wake camera & read Wi-Fi credentials.
-fun blePairAndReadWifi(
+data BleStationProvision(
+  val ok: Bool,
+  val needsApproval: Bool,
+  val ipAddr: String,
+  val resultCode: I64,
+  val error: String
+)
+
+private data BleHandshakeState(
+  val ok: Bool,
+  val needsApproval: Bool,
+  val proc: BleHelperProcess,
+  val model: String,
+  val serial: String,
+  val msgId: U32,
+  val txSeq: U8,
+  val error: String
+)
+
+private fun isValidStationIp(ip: &String): Bool =
+  ip.utf8.len >= 7u64 && ip != "0.0.0.0" && ip != "192.168.42.1"
+
+private fun bleOpenAuthorizedSession(
   seq: &mut SeqGen,
   helperPath: &String,
   targetAddr: &String,
   callerName: &String,
   randPriv32: &Bytes,
-  randNonce12: &Bytes
-): BlePairResult {
+  rxRaw: &mut Buf<U8>,
+  pendingFrames: &mut Buf<Bytes>,
+  aesKeyOut: &mut Array<Secret<U8>, 16>
+): BleHandshakeState {
+  val deadProc = BleHelperProcess(0u64, 0u64)
   var addr = targetAddr.share()
   if (addr.utf8.len == 0u64) {
     val cands = bleScanCameras(seq, helperPath, 6u64)
-    val best = cands.strongest() ?: return BlePairResult(false, false, "", "", "", "", "no_camera_found")
+    val best = cands.strongest() ?: return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "no_camera_found")
     addr = best.address.share()
   }
 
   var proc = bleSpawnHelper(seq, helperPath)
-  if (proc.handle == 0u64) { return BlePairResult(false, false, "", "", "", "", "spawn_failed") }
+  if (proc.handle == 0u64) { return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "spawn_failed") }
 
-  // Wait briefly if CoreBluetooth needs initial adapter ready; CONNECT handles discovery fallback in helper if needed.
   var connCmd = Bytes()
   connCmd.append(b"CONNECT ")
   connCmd.append(addr.utf8)
   if (!proc.sendLine(seq, connCmd)) {
     proc.close(seq)
-    return BlePairResult(false, false, "", "", "", "", "send_connect_failed")
+    return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "send_connect_failed")
   }
 
-  var rxRaw = Bytes()
-  var pendingFrames = Buf<Bytes>()
   var connected = false
   var errOut = Bytes()
   var emptyKey: Array<Secret<U8>, 16> = [0u8; 16]
@@ -319,7 +340,6 @@ fun blePairAndReadWifi(
     if (errOut.len > 0u64) { break }
   }
   if (!connected) {
-    // Retry after a quick scan if UUID cache didn't exist yet
     var eCopy = Bytes(); eCopy.append(errOut)
     val eStrPre = String.fromUtf8(eCopy) ?: ""
     if (eStrPre.startsWith("ERROR peripheral_not_found")) {
@@ -343,10 +363,9 @@ fun blePairAndReadWifi(
   if (!connected) {
     val errStr = String.fromUtf8(errOut) ?: "ble_connect_timeout"
     proc.close(seq)
-    return BlePairResult(false, false, "", "", "", "", errStr)
+    return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, errStr)
   }
 
-  // Wait up to 4s for first UCD2 heartbeat notification
   val hbDl = luna_wall_ms(seq.next()) +% 4000u64
   var hg = 0u32
   while (rxRaw.len == 0u64 && pendingFrames.len == 0u64 && hg < 60u32 && luna_wall_ms(seq.next()) < hbDl) decreases (60u32 - hg) {
@@ -357,16 +376,14 @@ fun blePairAndReadWifi(
   var msgId = 10u32
   var txSeq = 1u8
 
-  // 1. GetOptions(device info: 48, 15, 11)
   var infoOpts = Buf<U32>(); infoOpts.push(48u32); infoOpts.push(15u32); infoOpts.push(11u32)
   val (ok1, id1) = bleSendDirectCmd(seq, proc, BLE_CMD_GET_OPTIONS, bleBuildGetOptionsRequest(infoOpts), msgId, txSeq)
-  if (!ok1) { proc.close(seq); return BlePairResult(false, false, "", "", "", "", "send_info_failed") }
+  if (!ok1) { proc.close(seq); return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "send_info_failed") }
   val r1 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, id1, 0u16, 0u16, 5000u64)
   val devInfo = if (r1.ok) { bleParseDeviceInfo(r1.content) } else { BleDeviceInfo("", "") }
   val devModel = devInfo.model.share()
   val devSerial = devInfo.serial.share()
 
-  // 2. Query encryption capability + P-256 KeyExchange
   val (ok2, id2) = bleSendDirectCmd(seq, proc, BLE_CMD_ENCRYPT_CAP_QUERY, Bytes(), msgId, txSeq)
   if (ok2) {
     val _r2 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, id2, 0u16, 0u16, 4000u64)
@@ -379,27 +396,25 @@ fun blePairAndReadWifi(
   var myPub: Array<U8, 65> = [0u8; 65]
   if (!p256PublicKeyFromPrivate(myPub, priv)) {
     proc.close(seq)
-    return BlePairResult(false, false, devModel, devSerial, "", "", "p256_keygen_failed")
+    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "p256_keygen_failed")
   }
   val (ok3, id3) = bleSendDirectCmd(seq, proc, BLE_CMD_ENCRYPT_KEY_EXCHANGE, bleBuildKeyExchangeRequest(myPub), msgId, txSeq)
-  if (!ok3) { proc.close(seq); return BlePairResult(false, false, devModel, devSerial, "", "", "send_kex_failed") }
+  if (!ok3) { proc.close(seq); return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "send_kex_failed") }
   val r3 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, id3, 0u16, 0u16, 6000u64)
   val camPubOpt: Bytes? = if (r3.ok) { bleParseKeyExchangePubKey(r3.content) } else { null }
   if (camPubOpt == null) {
     proc.close(seq)
-    return BlePairResult(false, false, devModel, devSerial, "", "", "kex_no_camera_pubkey")
+    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "kex_no_camera_pubkey")
   }
   var camPub: Array<U8, 65> = [0u8; 65]
   for (i in 0u64 until 65u64) { camPub[i] = camPubOpt[i] }
   var shared: Array<Secret<U8>, 32> = [0u8; 32]
   if (!p256SharedSecret(shared, priv, camPub)) {
     proc.close(seq)
-    return BlePairResult(false, false, devModel, devSerial, "", "", "p256_ecdh_failed")
+    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "p256_ecdh_failed")
   }
-  var aesKey: Array<Secret<U8>, 16> = [0u8; 16]
-  deriveLunaSessionKey(aesKey, shared)
+  deriveLunaSessionKey(aesKeyOut, shared)
 
-  // 3. Send InitialOptionsA & InitialOptionsB expected by firmware
   var optsA = Buf<U32>()
   optsA.push(30u32); optsA.push(19u32); optsA.push(37u32); optsA.push(22u32); optsA.push(67u32); optsA.push(97u32); optsA.push(89u32); optsA.push(116u32)
   optsA.push(115u32); optsA.push(114u32); optsA.push(110u32); optsA.push(85u32); optsA.push(156u32); optsA.push(135u32); optsA.push(103u32); optsA.push(150u32)
@@ -415,38 +430,169 @@ fun blePairAndReadWifi(
     val _rB = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, idB, 0u16, 0u16, 4000u64)
   }
 
-  // 4. Authorization check / request (cmd 39, then cmd 86 if screen tap needed)
   val (ok4, id4) = bleSendDirectCmd(seq, proc, BLE_CMD_CHECK_AUTH, bleBuildCheckAuthRequest(callerName), msgId, txSeq)
-  if (!ok4) { proc.close(seq); return BlePairResult(false, false, devModel, devSerial, "", "", "send_auth_check_failed") }
+  if (!ok4) { proc.close(seq); return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "send_auth_check_failed") }
   val r4 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, id4, 0u16, 0u16, 5000u64)
   val authSt = if (r4.ok) { bleParseCheckAuthStatus(r4.content) } else { -1i64 }
   if (authSt != 0i64) {
     val (ok5, _id5) = bleSendDirectCmd(seq, proc, BLE_CMD_REQUEST_AUTH, bleBuildRequestAuthRequest(), msgId, txSeq)
-    if (!ok5) { proc.close(seq); return BlePairResult(false, true, devModel, devSerial, "", "", "request_auth_failed") }
+    if (!ok5) { proc.close(seq); return BleHandshakeState(false, true, deadProc, devModel, devSerial, 0u32, 0u8, "request_auth_failed") }
     val notif = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, 0u32, BLE_NOTIF_AUTH_RESULT, BLE_NOTIF_AUTH_CHECK_RESULT, 25000u64)
     if (!notif.ok) {
       proc.close(seq)
-      return BlePairResult(false, true, devModel, devSerial, "", "", "awaiting_camera_screen_approval")
+      return BleHandshakeState(false, true, deadProc, devModel, devSerial, 0u32, 0u8, "awaiting_camera_screen_approval")
     }
     val an = bleParseAuthNotification(notif.content)
     if (an.result != 0i64) {
       proc.close(seq)
-      return BlePairResult(false, false, devModel, devSerial, "", "", "camera_denied_authorization")
+      return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "camera_denied_authorization")
     }
   }
 
-  // 5. Encrypted GetOptions(WifiInfo=36, WifiChannelList=37, WifiStatus=43) -> wakes/returns Wi-Fi SSID & PSK
+  BleHandshakeState(true, false, proc, devModel, devSerial, msgId, txSeq, "")
+}
+
+// Run full encrypted BLE session (P-256 ECDH + AES-128-GCM) to wake camera & read AP Wi-Fi credentials.
+fun blePairAndReadWifi(
+  seq: &mut SeqGen,
+  helperPath: &String,
+  targetAddr: &String,
+  callerName: &String,
+  randPriv32: &Bytes,
+  randNonce12: &Bytes
+): BlePairResult {
+  var rxRaw = Bytes()
+  var pendingFrames = Buf<Bytes>()
+  var aesKey: Array<Secret<U8>, 16> = [0u8; 16]
+  val hs = bleOpenAuthorizedSession(seq, helperPath, targetAddr, callerName, randPriv32, rxRaw, pendingFrames, aesKey)
+  if (!hs.ok) {
+    return BlePairResult(false, hs.needsApproval, hs.model.share(), hs.serial.share(), "", "", hs.error.share())
+  }
+  var proc = hs.proc
+  var msgId = hs.msgId
+  var txSeq = hs.txSeq
+  var connected = true
+  var errOut = Bytes()
+
   var wOpts = Buf<U32>(); wOpts.push(BLE_OPT_WIFI_INFO); wOpts.push(BLE_OPT_WIFI_CHANNEL_LIST); wOpts.push(BLE_OPT_WIFI_STATUS)
   val (ok6, id6) = bleSendEncryptedCmd(seq, proc, BLE_CMD_GET_OPTIONS, bleBuildGetOptionsRequest(wOpts), msgId, txSeq, aesKey, randNonce12)
-  if (!ok6) { proc.close(seq); return BlePairResult(false, false, devModel, devSerial, "", "", "send_wifi_req_failed") }
+  if (!ok6) { proc.close(seq); return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "send_wifi_req_failed") }
   val r6 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, true, aesKey, id6, 0u16, 0u16, 8000u64)
   proc.close(seq)
   if (!r6.ok) {
-    return BlePairResult(false, false, devModel, devSerial, "", "", "no_encrypted_wifi_reply")
+    return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "no_encrypted_wifi_reply")
   }
   val creds = bleParseWifiInfo(r6.content)
   if (!creds.ok) {
-    return BlePairResult(false, false, devModel, devSerial, "", "", "empty_wifi_credentials")
+    return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "empty_wifi_credentials")
   }
-  BlePairResult(true, false, devModel, devSerial, creds.ssid.share(), creds.password.share(), "")
+  BlePairResult(true, false, hs.model.share(), hs.serial.share(), creds.ssid.share(), creds.password.share(), "")
+}
+
+// Provision the camera over BLE into Station Mode (STA) so it joins an existing Wi-Fi router/hotspot
+// and returns its DHCP LAN IP without dropping the host Mac/Linux Wi-Fi connection.
+fun bleProvisionStationWifi(
+  seq: &mut SeqGen,
+  helperPath: &String,
+  targetAddr: &String,
+  callerName: &String,
+  routerSsid: &String,
+  routerPassword: &String,
+  randPriv32: &Bytes,
+  randNonce12: &Bytes
+): BleStationProvision {
+  if (routerSsid.utf8.len == 0u64) {
+    return BleStationProvision(false, false, "", -1i64, "missing_ssid")
+  }
+  var rxRaw = Bytes()
+  var pendingFrames = Buf<Bytes>()
+  var aesKey: Array<Secret<U8>, 16> = [0u8; 16]
+  val hs = bleOpenAuthorizedSession(seq, helperPath, targetAddr, callerName, randPriv32, rxRaw, pendingFrames, aesKey)
+  if (!hs.ok) {
+    return BleStationProvision(false, hs.needsApproval, "", -1i64, hs.error.share())
+  }
+  var proc = hs.proc
+  var msgId = hs.msgId
+  var txSeq = hs.txSeq
+  var connected = true
+  var errOut = Bytes()
+
+  val (okMode, idMode) = bleSendEncryptedCmd(seq, proc, BLE_CMD_SET_WIFI_MODE, bleBuildSetWifiModeBody(WIFI_MODE_STA), msgId, txSeq, aesKey, randNonce12)
+  if (okMode) {
+    val _rm = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, true, aesKey, idMode, BLE_NOTIF_WIFI_MODE_CHANGE, 0u16, 3000u64)
+  }
+
+  val (okJoin, _idJoin) = bleSendEncryptedCmd(seq, proc, BLE_CMD_SET_WIFI_CONNECTION_INFO, bleBuildSetWifiConnectionInfoBody(routerSsid, routerPassword), msgId, txSeq, aesKey, randNonce12)
+  if (!okJoin) {
+    proc.close(seq)
+    return BleStationProvision(false, false, "", -1i64, "send_station_join_failed")
+  }
+
+  var pollTry = 0u32
+  while (pollTry < 6u32) decreases (6u32 - pollTry) {
+    pollTry = pollTry + 1u32
+    val notif = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, true, aesKey, 0u32, BLE_NOTIF_WIFI_STATUS, 0u16, 2500u64)
+    if (notif.ok) {
+      val st = bleParseStationWifiStatus(notif.content)
+      if (st.resultCode == WIFI_RESULT_PASSWORD_ERROR) {
+        proc.close(seq)
+        return BleStationProvision(false, false, "", st.resultCode, "wifi_password_error")
+      }
+      if (st.resultCode == WIFI_RESULT_NO_SCAN_RESULT) {
+        proc.close(seq)
+        return BleStationProvision(false, false, "", st.resultCode, "ssid_not_found")
+      }
+      if (isValidStationIp(st.ipAddr)) {
+        proc.close(seq)
+        return BleStationProvision(true, false, st.ipAddr.share(), st.resultCode, "")
+      }
+    }
+
+    val (okPoll, idPoll) = bleSendEncryptedCmd(seq, proc, BLE_CMD_GET_WIFI_CONNECTION_INFO, Bytes(), msgId, txSeq, aesKey, randNonce12)
+    if (okPoll) {
+      val rPoll = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, true, aesKey, idPoll, BLE_NOTIF_WIFI_STATUS, 0u16, 1500u64)
+      if (rPoll.ok) {
+        val st2 = bleParseStationWifiStatus(rPoll.content)
+        if (st2.resultCode == WIFI_RESULT_PASSWORD_ERROR) {
+          proc.close(seq)
+          return BleStationProvision(false, false, "", st2.resultCode, "wifi_password_error")
+        }
+        if (isValidStationIp(st2.ipAddr)) {
+          proc.close(seq)
+          return BleStationProvision(true, false, st2.ipAddr.share(), st2.resultCode, "")
+        }
+      }
+    }
+  }
+
+  proc.close(seq)
+  BleStationProvision(false, false, "", -1i64, "station_ip_timeout")
+}
+
+// Switch camera Wi-Fi mode (WIFI_MODE_AP = 0 or WIFI_MODE_STA = 1) over BLE.
+fun bleSetCameraWifiMode(
+  seq: &mut SeqGen,
+  helperPath: &String,
+  targetAddr: &String,
+  callerName: &String,
+  mode: U64,
+  randPriv32: &Bytes,
+  randNonce12: &Bytes
+): Bool {
+  var rxRaw = Bytes()
+  var pendingFrames = Buf<Bytes>()
+  var aesKey: Array<Secret<U8>, 16> = [0u8; 16]
+  val hs = bleOpenAuthorizedSession(seq, helperPath, targetAddr, callerName, randPriv32, rxRaw, pendingFrames, aesKey)
+  if (!hs.ok) { return false }
+  var proc = hs.proc
+  var msgId = hs.msgId
+  var txSeq = hs.txSeq
+  var connected = true
+  var errOut = Bytes()
+  val (okM, idM) = bleSendEncryptedCmd(seq, proc, BLE_CMD_SET_WIFI_MODE, bleBuildSetWifiModeBody(mode), msgId, txSeq, aesKey, randNonce12)
+  if (okM) {
+    val _r = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, true, aesKey, idM, BLE_NOTIF_WIFI_MODE_CHANGE, 0u16, 2500u64)
+  }
+  proc.close(seq)
+  okM
 }

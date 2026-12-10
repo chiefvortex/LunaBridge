@@ -13,10 +13,24 @@ const LUNA_BLE_WRITE_MAX_LEN: U64 = 206u64
 const BLE_CMD_GET_OPTIONS: U16 = 8u16
 const BLE_CMD_CHECK_AUTH: U16 = 39u16
 const BLE_CMD_REQUEST_AUTH: U16 = 86u16
+const BLE_CMD_SET_WIFI_CONNECTION_INFO: U16 = 112u16
+const BLE_CMD_GET_WIFI_CONNECTION_INFO: U16 = 113u16
+const BLE_CMD_SET_WIFI_MODE: U16 = 147u16
+const BLE_CMD_GET_WIFI_MODE: U16 = 150u16
 const BLE_CMD_ENCRYPT_CAP_QUERY: U16 = 240u16
 const BLE_CMD_ENCRYPT_KEY_EXCHANGE: U16 = 241u16
 const BLE_NOTIF_AUTH_RESULT: U16 = 8209u16
 const BLE_NOTIF_AUTH_CHECK_RESULT: U16 = 8228u16
+const BLE_NOTIF_WIFI_STATUS: U16 = 8232u16
+const BLE_NOTIF_WIFI_MODE_CHANGE: U16 = 8247u16
+
+const WIFI_MODE_AP: U64 = 0u64
+const WIFI_MODE_STA: U64 = 1u64
+
+const WIFI_RESULT_SUCCESS: I64 = 0i64
+const WIFI_RESULT_PASSWORD_ERROR: I64 = 3i64
+const WIFI_RESULT_CONNECT_SUCCESS: I64 = 5i64
+const WIFI_RESULT_NO_SCAN_RESULT: I64 = 6i64
 
 const BLE_OPT_WIFI_INFO: U32 = 36u32
 const BLE_OPT_WIFI_CHANNEL_LIST: U32 = 37u32
@@ -51,6 +65,28 @@ data BleEncryptedFrame(
 )
 
 data BleWifiCredentials(val ok: Bool, val ssid: String, val password: String)
+
+data BleStationWifiStatus(val ok: Bool, val resultCode: I64, val ssid: String, val ipAddr: String)
+
+// cmd 147 PHONE_COMMAND_SET_WIFI_MODE: SetWifiMode { wifi_mode = 2 (0=AP, 1=STA) }
+fun bleBuildSetWifiModeBody(mode: U64): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 2u32, mode)
+  out
+}
+
+// cmd 112 PHONE_COMMAND_SET_WIFI_CONNECTION_INFO:
+// SetWifiConnectionInfo { wifi_connection_info (1) = WifiConnectionInfo { ssid (1), password (3) } }
+fun bleBuildSetWifiConnectionInfoBody(ssid: &String, password: &String): Bytes {
+  var inner = Bytes()
+  protoWriteBytesField(inner, 1u32, ssid.utf8)
+  if (password.utf8.len > 0u64) {
+    protoWriteBytesField(inner, 3u32, password.utf8)
+  }
+  var out = Bytes()
+  protoWriteBytesField(out, 1u32, inner)
+  out
+}
 
 fun bleBuildGetOptionsRequest(optionIds: &Buf<U32>): Bytes {
   var out = Bytes()
@@ -217,6 +253,30 @@ fun bleParseWifiInfo(payload: &Bytes): BleWifiCredentials {
   val pwB = protoGetBytesField(wifi, 2u32)
   val pw = if (pwB != null) { String.fromUtf8(pwB) ?: "" } else { "" }
   BleWifiCredentials(true, ssid, pw)
+}
+
+// Parse CameraWifiConnectionResult (notif 8232: {1: result, 2: WifiConnectionInfo})
+// or GetWifiConnectionInfoResp (cmd 113: {1: WifiConnectionInfo}).
+fun bleParseStationWifiStatus(payload: &Bytes): BleStationWifiStatus {
+  if (payload.len == 0u64) { return BleStationWifiStatus(false, -1i64, "", "") }
+  val topRes = protoGetVarintField(payload, 1u32)
+  val info2 = protoGetBytesField(payload, 2u32)
+  val info1 = protoGetBytesField(payload, 1u32)
+  val infoOpt: Bytes? = if (info2 != null) { info2 } else { info1 }
+
+  var ssid = ""
+  var ip = ""
+  var resCode = if (topRes != null) { topRes.truncI64() } else { -1i64 }
+  if (infoOpt != null) {
+    val sB = protoGetBytesField(infoOpt, 1u32)
+    if (sB != null) { ssid = String.fromUtf8(sB) ?: "" }
+    val ipB = protoGetBytesField(infoOpt, 4u32)
+    if (ipB != null) { ip = String.fromUtf8(ipB) ?: "" }
+    val innerRes = protoGetVarintField(infoOpt, 5u32)
+    if (resCode < 0i64 && innerRes != null) { resCode = innerRes.truncI64() }
+  }
+  val hasData = topRes != null || ssid.utf8.len > 0u64 || ip.utf8.len > 0u64
+  BleStationWifiStatus(hasData, if (resCode < 0i64) { 0i64 } else { resCode }, ssid, ip)
 }
 
 // BLE advertisement candidate list: ranks by RSSI and skips failed devices by address or name.

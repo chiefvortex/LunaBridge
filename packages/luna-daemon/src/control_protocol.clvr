@@ -145,6 +145,7 @@ data GimbalCmdInput(val action: String, val roll: F64, val pitch: F64, val yaw: 
 data ZoomCmdInput(val zoom: F64, val isTele: Bool)
 data TrackCmdInput(val enabled: Bool, val hasClick: Bool, val clickX: F64, val clickY: F64, val hasAnchor: Bool, val anchor: U32)
 data AfCmdInput(val afMode: I32, val metering: I32)
+data StationCmdInput(val mode: String, val ssid: String, val password: String, val ip: String, val resetBle: Bool, val connectNow: Bool)
 
 fun parseGimbalJson(body: &Bytes): GimbalCmdInput {
   val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
@@ -256,6 +257,25 @@ fun parseAfJson(body: &Bytes, fallbackAf: I32, fallbackMet: I32): AfCmdInput {
 fun parseReplaySecondsJson(body: &Bytes): U64 {
   val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
   when (pr) { is Err -> 15u64; is Ok -> jsonOptU32(pr.value.share(), "seconds", 15u32).toU64() }
+}
+
+fun parseStationJson(body: &Bytes): StationCmdInput {
+  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
+  when (pr) {
+    is Err -> StationCmdInput("sta", "", "", "", false, true)
+    is Ok -> {
+      val v = pr.value.share()
+      val m = jsonOptStr(v, "mode", "sta").trim().toLowerAscii()
+      StationCmdInput(
+        if (m == "ap") { "ap" } else { "sta" },
+        jsonOptStr(v, "ssid", "").trim(),
+        jsonOptStr(v, "password", ""),
+        jsonOptStr(v, "ip", "").trim(),
+        jsonOptBool(v, "resetBle", false),
+        jsonOptBool(v, "connectNow", true)
+      )
+    }
+  }
 }
 
 fun buildStatusJson(
