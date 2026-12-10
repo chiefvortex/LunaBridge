@@ -196,7 +196,10 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
             }
             let p = Process()
             p.executableURL = binURL
-            var args = ["--auto-connect", "--crop", "4:3", "--http-port", "8421", "--decoder=auto", "--shm", "LunaBridgeFrames"]
+            let replayDir = (FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser)
+                .appendingPathComponent("LunaBridge", isDirectory: true)
+            try? FileManager.default.createDirectory(at: replayDir, withIntermediateDirectories: true)
+            var args = ["--auto-connect", "--crop", "4:3", "--http-port", "8421", "--decoder=auto", "--shm", "LunaBridgeFrames", "--replay-dir", replayDir.path]
             if let ble = resolveHelperBinary("luna-ble-macos") {
                 args.append(contentsOf: ["--ble-helper", ble.path])
             }

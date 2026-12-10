@@ -38,7 +38,7 @@ fun defaultDaemonConfig(): DaemonConfig =
   DaemonConfig(
     "192.168.42.1", 6666u32, 0u64, "127.0.0.1", 8421u32,
     DecoderMode.DecoderAuto, "LunaBridgeFrames", "", ".",
-    false, false, "", "", "en0", "4:3"
+    false, false, "", "", "auto", "4:3"
   )
 
 data EngineMetrics(
@@ -103,7 +103,7 @@ private fun findCameraIfIndex(seq: &mut SeqGen, wifiIf: &String, fallbackIdx: U6
   val adapters = listNetworkAdapters(seq)
   for (i in 0u64 until adapters.len) {
     val a = adapters[i].share()
-    if (a.ipv4.startsWith("192.168.42.") && (wifiIf.utf8.len == 0u64 || a.name == wifiIf)) { return a.ifIndex }
+    if (a.ipv4.startsWith("192.168.42.") && (wifiIf.utf8.len == 0u64 || wifiIf == "auto" || a.name == wifiIf)) { return a.ifIndex }
   }
   if (!preferSubnetOnly) {
     for (i in 0u64 until adapters.len) {

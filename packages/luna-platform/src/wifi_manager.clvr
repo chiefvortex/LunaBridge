@@ -50,13 +50,61 @@ fun listNetworkAdapters(seq: &mut SeqGen): Buf<NetAdapter> {
   parseAdapterLines(sub)
 }
 
-// Query currently associated SSID for a Wi-Fi interface (en0 on macOS, wlan0 on Linux).
-fun queryInterfaceSsid(seq: &mut SeqGen, ifName: &String): String {
+// Parse macOS `networksetup -listallhardwareports` output for the Wi-Fi/AirPort BSD device name.
+fun parseMacWifiDevice(raw: &String): String {
+  val text = raw.share()
+  val lines = text.lines()
+  var expectDevice = false
+  for (i in 0u64 until lines.size()) {
+    val line = lines.at(i).trim()
+    if (line.startsWith("Hardware Port:")) {
+      val parts = line.split("Hardware Port:")
+      if (parts.size() >= 2u64) {
+        val portName = parts.at(1u64).trim()
+        expectDevice = portName == "Wi-Fi" || portName == "AirPort"
+      } else {
+        expectDevice = false
+      }
+    } else if (expectDevice && line.startsWith("Device:")) {
+      val parts = line.split("Device:")
+      if (parts.size() >= 2u64) {
+        val dev = parts.at(1u64).trim()
+        if (dev.utf8.len > 0u64) { return dev }
+      }
+      expectDevice = false
+    } else if (line.utf8.len == 0u64) {
+      expectDevice = false
+    }
+  }
+  ""
+}
+
+// Resolve explicit interface override or auto-detect the OS Wi-Fi adapter (en0/en1 on macOS, wlan0 on Linux).
+fun detectWifiInterface(seq: &mut SeqGen, preferred: &String): String {
+  val p = preferred.share()
+  if (p.utf8.len > 0u64 && p != "auto") { return p }
   val os = luna_os_kind(seq.next())
   if (os == OS_MACOS) {
     var args = Buf<String>()
+    args.push("-listallhardwareports")
+    val (ok, out) = runCmdCapture(seq, "networksetup", args, 1500u64)
+    if (ok) {
+      val parsed = parseMacWifiDevice(String.fromUtf8(out) ?: "")
+      if (parsed.utf8.len > 0u64) { return parsed }
+    }
+    return "en0"
+  }
+  "wlan0"
+}
+
+// Query currently associated SSID for a Wi-Fi interface (auto-detected if "auto").
+fun queryInterfaceSsid(seq: &mut SeqGen, ifName: &String): String {
+  val os = luna_os_kind(seq.next())
+  val iface = detectWifiInterface(seq, ifName)
+  if (os == OS_MACOS) {
+    var args = Buf<String>()
     args.push("-getairportnetwork")
-    args.push(ifName.share())
+    args.push(iface.share())
     val (ok, out) = runCmdCapture(seq, "networksetup", args, 1500u64)
     if (!ok) { return "" }
     val txt = (String.fromUtf8(out) ?: "").trim()
@@ -66,7 +114,7 @@ fun queryInterfaceSsid(seq: &mut SeqGen, ifName: &String): String {
   }
   if (os == OS_LINUX) {
     var args = Buf<String>()
-    args.push("-t"); args.push("-f"); args.push("active,ssid"); args.push("dev"); args.push("wifi"); args.push("list"); args.push("ifname"); args.push(ifName.share())
+    args.push("-t"); args.push("-f"); args.push("active,ssid"); args.push("dev"); args.push("wifi"); args.push("list"); args.push("ifname"); args.push(iface.share())
     val (ok, out) = runCmdCapture(seq, "nmcli", args, 2000u64)
     if (!ok) { return "" }
     val txt = String.fromUtf8(out) ?: return ""
@@ -81,13 +129,14 @@ fun queryInterfaceSsid(seq: &mut SeqGen, ifName: &String): String {
   ""
 }
 
-// Join camera Wi-Fi AP (`Luna Ultra XXXXXX.OSC`) on the chosen adapter.
+// Join camera Wi-Fi AP (`Luna Ultra XXXXXX.OSC`) on the chosen or auto-detected adapter.
 fun joinCameraWifi(seq: &mut SeqGen, ifName: &String, ssid: &String, password: &String): Bool {
   val os = luna_os_kind(seq.next())
+  val iface = detectWifiInterface(seq, ifName)
   if (os == OS_MACOS) {
     var args = Buf<String>()
     args.push("-setairportnetwork")
-    args.push(ifName.share())
+    args.push(iface.share())
     args.push(ssid.share())
     if (password.utf8.len > 0u64) { args.push(password.share()) }
     val (ok, _) = runCmdCapture(seq, "networksetup", args, 8000u64)
@@ -97,7 +146,7 @@ fun joinCameraWifi(seq: &mut SeqGen, ifName: &String, ssid: &String, password: &
     var args = Buf<String>()
     args.push("dev"); args.push("wifi"); args.push("connect"); args.push(ssid.share())
     if (password.utf8.len > 0u64) { args.push("password"); args.push(password.share()) }
-    if (ifName.utf8.len > 0u64) { args.push("ifname"); args.push(ifName.share()) }
+    if (iface.utf8.len > 0u64) { args.push("ifname"); args.push(iface.share()) }
     val (ok, _) = runCmdCapture(seq, "nmcli", args, 10000u64)
     return ok
   }

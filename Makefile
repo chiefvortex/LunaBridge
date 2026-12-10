@@ -7,7 +7,7 @@ SHIM_C := native/shim/luna_os_shim.c
 BUILD_DIR := build
 CLEVER_TARGETS ?= $(HOME)/.clever/toolchains/current/lib/targets
 
-.PHONY: all build prove test ble-macos vt-macos vcam-macos check-linux-c11 install-macos install-linux clean
+.PHONY: all build prove test ble-macos vt-macos vcam-macos macos-app check-linux-c11 install-macos install-linux clean
 
 all: build
 
@@ -37,6 +37,9 @@ vcam-macos:
 	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/RingReader.swift native/macos-vcam/LunaCameraProvider.swift
 	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/RingReader.swift native/macos-vcam/App/*.swift
 	$(SWIFTC) -emit-object -parse-as-library native/macos-vcam/RingReader.swift -o $(BUILD_DIR)/RingReader.o
+
+macos-app: build vt-macos ble-macos
+	bash native/macos-vcam/build-vcam.sh
 
 prove:
 	$(CLEVER) prove packages/luna-proto/proofs/proto_laws.clvr

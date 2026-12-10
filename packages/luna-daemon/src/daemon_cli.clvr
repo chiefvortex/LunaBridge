@@ -23,7 +23,7 @@ private fun printDaemonUsage(out: &mut Out) {
   out.println(b"  --auto-connect      Enable BLE proximity wake & auto-connect")
   out.println(b"  --ble-helper <path> Path to BLE helper executable")
   out.println(b"  --ble-addr <id>     Pinned BLE peripheral UUID/address")
-  out.println(b"  --wifi-if <ifname>  Wi-Fi interface name (default en0 / wlan0)")
+  out.println(b"  --wifi-if <ifname>  Wi-Fi interface name (default auto)")
 }
 
 partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, rng: &mut Rng, args: &Args) {
@@ -41,7 +41,7 @@ partial fun runDaemon(out: &mut Out, err: &mut Out, net: &mut Net, rng: &mut Rng
   var autoConnect = false
   var bleHelper = ""
   var bleAddr = ""
-  var wifiIf = if (luna_os_kind(seq.next()) == OS_MACOS) { "en0" } else { "wlan0" }
+  var wifiIf = "auto"
   var cropMode = "4:3"
 
   var ai = 0u64

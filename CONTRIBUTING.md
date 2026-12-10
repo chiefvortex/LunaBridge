@@ -4,19 +4,19 @@ Thank you for helping improve open-source camera tooling for the Insta360 Luna U
 
 ## Development Setup
 
-1. Install [CleverLang](https://cleverlang.org/) (`clever >= 0.2.1`).
+1. Install [CleverLang](https://cleverlang.org/) (`clever >= 0.2.1`) and Xcode (macOS) or `clang` + `ffmpeg` (Linux).
 2. Clone and checkout branch `mac-linux-clever`.
-3. Build and test everything locally:
+3. Verify proofs, tests, and native builds locally:
 
 ```bash
-make prove   # Formal BV proofs + constant-time secret analysis
-make test    # Package unit & integration suites
-make build   # Native daemon + CLI tools in ./build/
+make prove
+make test
+make build vt-macos ble-macos vcam-macos check-linux-c11
 ```
 
 ## Guidelines
 
 - Keep all protocol logic pure and side-effect free inside `packages/luna-proto/`.
-- Put OS-specific syscalls (`getifaddrs`, `shm_open`, `v4l2loopback`, `dlopen` NDI) in `native/shim/luna_os_shim.{h,c}` and declare `pure extern fun` wrappers with explicit `models` in `packages/luna-platform/`.
-- Verify zero C11 warnings on macOS & Linux (`make check-linux-c11`) and never hardcode local user paths.
-- Keep commits scoped by layer (`luna-crypto`, `luna-proto`, `luna-platform`, `luna-daemon`, `webui`, `packaging`).
+- Put OS-specific syscalls (`getifaddrs`, `shm_open`, `v4l2loopback`) in `native/shim/luna_os_shim.{h,c}` and declare `pure extern fun` wrappers with explicit `models` in `packages/luna-platform/`.
+- Keep the macOS SwiftUI stage clean and verify `make check-linux-c11` passes with zero warnings. Never hardcode local user paths, team IDs, or hardware serials.
+- Refresh package lockfiles with `clever lock --accept` when changing `.clvr` signatures across workspace packages.

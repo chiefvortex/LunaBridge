@@ -1,10 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="${HOME}/.local/bin:${PATH}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 PROJ="${SCRIPT_DIR}/LunaBridgeVCam.xcodeproj"
 DERIVED="${REPO_ROOT}/build/vcam-derived"
+
+if ! command -v xcodebuild >/dev/null 2>&1 || ! xcodebuild -version >/dev/null 2>&1; then
+  echo "[lunabridge] Error: full Xcode is required (install Xcode and run sudo xcode-select -s /Applications/Xcode.app/Contents/Developer)." >&2
+  exit 1
+fi
+
+NEED_BUILD=0
+for bin in lunabridge-daemon luna-vt-decode luna-ble-macos; do
+  if [ ! -x "${REPO_ROOT}/build/${bin}" ]; then
+    NEED_BUILD=1
+  fi
+done
+if [ "${NEED_BUILD}" -eq 1 ]; then
+  if ! command -v clever >/dev/null 2>&1; then
+    echo "[lunabridge] Error: CleverLang ('clever') was not found in PATH or ~/.local/bin. Install CleverLang >= 0.2.1 from https://cleverlang.org/" >&2
+    exit 1
+  fi
+  echo "[lunabridge] Building helper binaries..."
+  make -C "${REPO_ROOT}" build vt-macos ble-macos
+fi
 
 SIGN_HASH="${SIGN_IDENTITY:-}"
 TEAM_ID="${DEVELOPMENT_TEAM:-}"
@@ -75,10 +97,12 @@ bundle_helpers() {
   local app_path="$1"
   mkdir -p "${app_path}/Contents/Helpers"
   for bin in lunabridge-daemon luna-vt-decode luna-ble-macos; do
-    if [ -f "${REPO_ROOT}/build/${bin}" ]; then
-      cp -f "${REPO_ROOT}/build/${bin}" "${app_path}/Contents/Helpers/${bin}"
-      chmod +x "${app_path}/Contents/Helpers/${bin}"
+    if [ ! -x "${REPO_ROOT}/build/${bin}" ]; then
+      echo "[lunabridge] Error: missing required helper binary ${REPO_ROOT}/build/${bin}" >&2
+      exit 1
     fi
+    cp -f "${REPO_ROOT}/build/${bin}" "${app_path}/Contents/Helpers/${bin}"
+    chmod +x "${app_path}/Contents/Helpers/${bin}"
   done
 }
 
@@ -131,7 +155,10 @@ if [ "${SIGNED_OK}" -eq 0 ]; then
   build_unsigned
 fi
 
-DEST_APP="/Applications/LunaBridge.app"
+DEST_APP="${DEST_APP:-/Applications/LunaBridge.app}"
+pkill -f "LunaBridge.app/Contents/MacOS/LunaBridge" >/dev/null 2>&1 || true
+pkill -f "lunabridge-daemon" >/dev/null 2>&1 || true
+sleep 0.5
 rm -rf "${DEST_APP}"
 cp -R "${APP_PATH}" "${DEST_APP}"
 echo "[lunabridge] Installed: ${DEST_APP}"

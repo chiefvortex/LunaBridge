@@ -58,6 +58,11 @@ fun main(io: Io) {
   val replayResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/replay/save", "", b"{\"seconds\":10}"))
   assertTrue(err, replayResp.statusCode == 200u32, b"/api/replay/save failed")
 
+  val studioPorts = "Hardware Port: Ethernet\nDevice: en0\nEthernet Address: 00:11:22:33:44:55\n\nHardware Port: Wi-Fi\nDevice: en1\nEthernet Address: aa:bb:cc:dd:ee:ff\n"
+  assertTrue(err, parseMacWifiDevice(studioPorts) == "en1", b"parseMacWifiDevice Mac Studio en1 failed")
+  val laptopPorts = "Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: aa:bb:cc:dd:ee:ff\n"
+  assertTrue(err, parseMacWifiDevice(laptopPorts) == "en0", b"parseMacWifiDevice MacBook en0 failed")
+
   val discResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/disconnect", "", b"{}"))
   assertTrue(err, discResp.statusCode == 200u32, b"/api/disconnect failed")
 
