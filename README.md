@@ -99,9 +99,11 @@ make check-linux-c11
 
 ## Local HTTP API (`127.0.0.1:8421`)
 
-- `GET /api/status`: live telemetry, active camera IP, lens/exposure state, AF/metering, tracking box, resolution, and FPS
+- `GET /api/status`: live telemetry, active camera IP, dual battery + charging status (camera body and detachable remote pod), lens/exposure state, AF/metering, tracking box, resolution, and FPS
 - `GET /api/wifi/current`: current host Wi-Fi SSID and whether Station Mode is active
 - `POST /api/station`: switch between BLE Station Mode (`{"mode":"sta","ssid":"...","password":"...","ip":"..."}`) and Direct AP (`{"mode":"ap","resetBle":false}`)
+- `POST /api/sleep`: stop live stream, close camera Wi-Fi (`cmd 34`), and pause auto-wake so the camera body can sleep and charge
+- `POST /api/autoconnect`: toggle automatic BLE GATT wake for nearby cameras (`{"enabled":true|false}`)
 - `GET /frame.nv12?since=<seq>`: latest packed NV12 frame header + payload
 - `POST /api/connect` / `POST /api/disconnect`: connect or disconnect the camera
 - `POST /api/crop`: switch resolution (`{"mode":"4:3"|"16:9"|"1080p"|"1:1"|"9:16"}`)

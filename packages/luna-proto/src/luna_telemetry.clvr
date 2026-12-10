@@ -12,6 +12,11 @@ const CARD_STATE_PASS: U64 = 0u64
 const POWER_BATTERY: U64 = 0u64
 const POWER_ADAPTER: U64 = 1u64
 
+const OPT_BATTERY_STATUS: U32 = 11u32
+const OPT_TEMP_VALUE: U32 = 77u32
+const OPT_CHARGEBOX_STATUS: U32 = 85u32
+const OPT_SCREEN_BATTERY_INFO: U32 = 180u32
+
 const TEMP_LOW: U64 = 0u64
 const TEMP_ALERT: U64 = 1u64
 const TEMP_MIDDLE: U64 = 2u64
@@ -53,28 +58,149 @@ fun buildGetStorageBody(location: U64): Bytes {
   out
 }
 
-private fun parseBatteryInner(buf: &Bytes): LunaBatteryInfo {
-  val lvl = protoGetVarintField(buf, 2u32) ?: return LunaBatteryInfo(false, -1i32, 0i32, false)
+// CMD_GET_OPTIONS (8) request for live Camera Body battery (11), Temp (77),
+// Chargebox/Dock battery (85), and Detachable Remote Screen Pod battery (180).
+fun buildGetPowerOptionsBody(): Bytes {
+  var out = Bytes()
+  protoWriteVarintField(out, 1u32, OPT_BATTERY_STATUS.toU64())
+  protoWriteVarintField(out, 1u32, OPT_TEMP_VALUE.toU64())
+  protoWriteVarintField(out, 1u32, OPT_CHARGEBOX_STATUS.toU64())
+  protoWriteVarintField(out, 1u32, OPT_SCREEN_BATTERY_INFO.toU64())
+  out
+}
+
+private fun parseBatteryInnerWithFallback(buf: &Bytes, prev: &LunaBatteryInfo): LunaBatteryInfo {
+  val powerOpt = protoGetVarintField(buf, 1u32)
+  val lvlOpt = protoGetVarintField(buf, 2u32)
   val scale = protoGetVarintField(buf, 3u32) ?: 0u64
-  val temp = (protoGetVarintField(buf, 5u32) ?: 0u64).truncI32()
-  val power = protoGetVarintField(buf, 1u32) ?: 0u64
-  var pct = if (scale > 0u64) {
-    ((lvl *% 100u64 +% scale / 2u64) / scale).truncI32()
-  } else {
-    lvl.truncI32()
+  val tempOpt = protoGetVarintField(buf, 5u32)
+  if (powerOpt == null && lvlOpt == null) {
+    return LunaBatteryInfo(false, prev.percent, prev.temperatureC, prev.onAdapter)
   }
-  if (pct < 0i32) { pct = 0i32 }
-  if (pct > 100i32) { pct = 100i32 }
-  LunaBatteryInfo(true, pct, temp, power == POWER_ADAPTER)
+  val onAdapter = if (powerOpt != null) { powerOpt >= POWER_ADAPTER } else { prev.onAdapter }
+  val temp = if (tempOpt != null) { tempOpt.truncI32() } else { prev.temperatureC }
+  var pct = prev.percent
+  if (lvlOpt != null) {
+    pct = if (scale > 0u64) {
+      ((lvlOpt *% 100u64 +% scale / 2u64) / scale).truncI32()
+    } else {
+      lvlOpt.truncI32()
+    }
+    if (pct < 0i32) { pct = 0i32 }
+    if (pct > 100i32) { pct = 100i32 }
+  }
+  LunaBatteryInfo(true, pct, temp, onAdapter)
+}
+
+fun tryParseBatteryIncremental(payload: &Bytes, prev: &LunaBatteryInfo): LunaBatteryInfo {
+  val inner = protoGetBytesField(payload, 1u32)
+  if (inner != null) {
+    val res = parseBatteryInnerWithFallback(inner, prev)
+    if (res.ok) { return res }
+  }
+  parseBatteryInnerWithFallback(payload, prev)
 }
 
 fun tryParseBattery(payload: &Bytes): LunaBatteryInfo {
+  val empty = LunaBatteryInfo(false, -1i32, 0i32, false)
+  val r = tryParseBatteryIncremental(payload, empty)
+  if (!r.ok || r.percent < 0i32) { return empty }
+  r
+}
+
+// Parse DetachableScreenBatteryInfo (Option 180 or Notification 8308):
+// {1: power_type (0=battery, 1=adapter_normal, 2=adapter_fast), 2: battery_level, 3: conn_state}
+fun tryParseScreenBattery(payload: &Bytes, prev: &LunaBatteryInfo): (LunaBatteryInfo, Bool) {
   val inner = protoGetBytesField(payload, 1u32)
-  if (inner != null) {
-    val res = parseBatteryInner(inner)
-    if (res.ok) { return res }
+  val buf: Bytes = if (inner != null) {
+    var c = Bytes(); c.append(inner); c
+  } else {
+    var c = Bytes(); c.append(payload); c
   }
-  parseBatteryInner(payload)
+  val bat = parseBatteryInnerWithFallback(buf, prev)
+  val conn = (protoGetVarintField(buf, 3u32) ?: 1u64) != 0u64
+  (bat, conn)
+}
+
+// Parse ChargeboxConnectedStatus (Option 85 or Notifications 8217/8222):
+// {1: connected_state, 2: BatteryInfo, 4: usb_connected_state (2=connected)}
+fun tryParseChargeboxBattery(payload: &Bytes, prev: &LunaBatteryInfo): (LunaBatteryInfo, Bool) {
+  val inner = protoGetBytesField(payload, 1u32)
+  val buf: Bytes = if (inner != null && protoGetBytesField(payload, 2u32) == null) {
+    var c = Bytes(); c.append(inner); c
+  } else {
+    var c = Bytes(); c.append(payload); c
+  }
+  val connState = protoGetVarintField(buf, 1u32) ?: 0u64
+  val usbState = protoGetVarintField(buf, 4u32) ?: 0u64
+  val bSub = protoGetBytesField(buf, 2u32)
+  var bat = if (bSub != null) { parseBatteryInnerWithFallback(bSub, prev) } else { parseBatteryInnerWithFallback(buf, prev) }
+  if (usbState == 2u64) {
+    bat = LunaBatteryInfo(true, bat.percent, bat.temperatureC, true)
+  }
+  (bat, connState != 0u64 || bat.ok)
+}
+
+data LunaPowerSnapshot(
+  val camOk: Bool,
+  val camBattery: LunaBatteryInfo,
+  val remoteOk: Bool,
+  val remoteBattery: LunaBatteryInfo,
+  val remoteConnected: Bool,
+  val tempOk: Bool,
+  val tempC: I32
+)
+
+// Parse GetOptionsResp (cmd 8 reply: {2: Options{11: BatteryInfo, 77: temp, 85: Chargebox, 180: ScreenBattery}}).
+fun parseGetPowerOptionsResp(
+  payload: &Bytes,
+  prevCam: &LunaBatteryInfo,
+  prevRemote: &LunaBatteryInfo
+): LunaPowerSnapshot {
+  val optsOpt = protoGetBytesField(payload, 2u32)
+  val opts: Bytes = if (optsOpt != null) {
+    var c = Bytes(); c.append(optsOpt); c
+  } else {
+    var c = Bytes(); c.append(payload); c
+  }
+
+  var camOk = false
+  var camBat = prevCam.copy()
+  val b11 = protoGetBytesField(opts, OPT_BATTERY_STATUS)
+  if (b11 != null) {
+    val parsed = parseBatteryInnerWithFallback(b11, prevCam)
+    if (parsed.ok) { camOk = true; camBat = parsed }
+  }
+
+  var remOk = false
+  var remBat = prevRemote.copy()
+  var remConn = false
+  val b180 = protoGetBytesField(opts, OPT_SCREEN_BATTERY_INFO)
+  if (b180 != null) {
+    val (sb, sc) = tryParseScreenBattery(b180, remBat)
+    if (sb.ok) { remOk = true; remBat = sb; remConn = sc }
+  }
+  val b85 = protoGetBytesField(opts, OPT_CHARGEBOX_STATUS)
+  if (b85 != null) {
+    val (cb, cc) = tryParseChargeboxBattery(b85, remBat)
+    if (cb.ok && (!remOk || remBat.percent < 0i32)) {
+      remOk = true
+      remBat = cb
+      remConn = remConn || cc
+    } else if (cb.onAdapter && !remBat.onAdapter) {
+      remBat = LunaBatteryInfo(true, remBat.percent, remBat.temperatureC, true)
+    }
+  }
+
+  val t77 = protoGetVarintField(opts, OPT_TEMP_VALUE)
+  var tempOk = false
+  var tempC = 0i32
+  if (t77 != null) {
+    val tv = t77.truncI32()
+    if (tv >= -40i32 && tv <= 150i32) { tempOk = true; tempC = tv }
+  }
+
+  LunaPowerSnapshot(camOk, camBat, remOk, remBat, remConn, tempOk, tempC)
 }
 
 private fun parseStorageInner(buf: &Bytes): LunaStorageState {

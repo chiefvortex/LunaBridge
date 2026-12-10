@@ -81,22 +81,23 @@ fun BleHelperProcess.close(&mut this, seq: &mut SeqGen) {
   }
 }
 
-// Scan for Insta360 Luna Ultra cameras advertising BE80 over BLE.
-fun bleScanCameras(seq: &mut SeqGen, helperPath: &String, seconds: U64): BleCandidateList {
+// Scan for Insta360 Luna Ultra cameras advertising BE80 over BLE, returning any helper error line.
+fun bleScanCamerasWithError(seq: &mut SeqGen, helperPath: &String, seconds: U64): (BleCandidateList, String) {
   var list = bleCandidatesNew()
   var proc = bleSpawnHelper(seq, helperPath)
-  if (proc.handle == 0u64) { return list }
+  if (proc.handle == 0u64) { return (list, "ble_helper_spawn_failed") }
   var cmd = Bytes()
   cmd.append(b"SCAN ")
   strFmtU64(cmd, seconds)
   val okSend = proc.sendLine(seq, cmd)
   if (!okSend) {
     proc.close(seq)
-    return list
+    return (list, "ble_helper_write_failed")
   }
   val deadline = luna_wall_ms(seq.next()) +% seconds *% 1000u64 +% 1000u64
   var done = false
   var guard = 0u32
+  var errLine = ""
   while (!done && guard < 200u32 && luna_wall_ms(seq.next()) < deadline) decreases (200u32 - guard) {
     guard = guard + 1u32
     val lines = proc.readLines(seq, 250u64)
@@ -115,12 +116,21 @@ fun bleScanCameras(seq: &mut SeqGen, helperPath: &String, seconds: U64): BleCand
           val name = parts.at(3u64)
           list.add(addr, name, rssi)
         }
+      } else if (line.startsWith("ERROR ")) {
+        errLine = line.share()
+        done = true
       } else if (line == "SCAN_DONE") {
         done = true
       }
     }
   }
   proc.close(seq)
+  (list, errLine)
+}
+
+// Scan for Insta360 Luna Ultra cameras advertising BE80 over BLE.
+fun bleScanCameras(seq: &mut SeqGen, helperPath: &String, seconds: U64): BleCandidateList {
+  val (list, _) = bleScanCamerasWithError(seq, helperPath, seconds)
   list
 }
 
@@ -131,7 +141,9 @@ data BlePairResult(
   val serial: String,
   val ssid: String,
   val password: String,
-  val error: String
+  val error: String,
+  val camBattery: LunaBatteryInfo,
+  val remoteBattery: LunaBatteryInfo
 )
 
 private fun pumpBleFrames(
@@ -293,7 +305,9 @@ private data BleHandshakeState(
   val serial: String,
   val msgId: U32,
   val txSeq: U8,
-  val error: String
+  val error: String,
+  val camBattery: LunaBatteryInfo,
+  val remoteBattery: LunaBatteryInfo
 )
 
 private fun isValidStationIp(ip: &String): Bool =
@@ -310,22 +324,24 @@ private fun bleOpenAuthorizedSession(
   aesKeyOut: &mut Array<Secret<U8>, 16>
 ): BleHandshakeState {
   val deadProc = BleHelperProcess(0u64, 0u64)
+  var camBat = LunaBatteryInfo(false, -1i32, 0i32, false)
+  var remBat = LunaBatteryInfo(false, -1i32, 0i32, false)
   var addr = targetAddr.share()
   if (addr.utf8.len == 0u64) {
     val cands = bleScanCameras(seq, helperPath, 6u64)
-    val best = cands.strongest() ?: return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "no_camera_found")
+    val best = cands.strongest() ?: return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "no_camera_found", camBat, remBat)
     addr = best.address.share()
   }
 
   var proc = bleSpawnHelper(seq, helperPath)
-  if (proc.handle == 0u64) { return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "spawn_failed") }
+  if (proc.handle == 0u64) { return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "spawn_failed", camBat, remBat) }
 
   var connCmd = Bytes()
   connCmd.append(b"CONNECT ")
   connCmd.append(addr.utf8)
   if (!proc.sendLine(seq, connCmd)) {
     proc.close(seq)
-    return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "send_connect_failed")
+    return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "send_connect_failed", camBat, remBat)
   }
 
   var connected = false
@@ -363,7 +379,7 @@ private fun bleOpenAuthorizedSession(
   if (!connected) {
     val errStr = String.fromUtf8(errOut) ?: "ble_connect_timeout"
     proc.close(seq)
-    return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, errStr)
+    return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, errStr, camBat, remBat)
   }
 
   val hbDl = luna_wall_ms(seq.next()) +% 4000u64
@@ -378,9 +394,13 @@ private fun bleOpenAuthorizedSession(
 
   var infoOpts = Buf<U32>(); infoOpts.push(48u32); infoOpts.push(15u32); infoOpts.push(11u32)
   val (ok1, id1) = bleSendDirectCmd(seq, proc, BLE_CMD_GET_OPTIONS, bleBuildGetOptionsRequest(infoOpts), msgId, txSeq)
-  if (!ok1) { proc.close(seq); return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "send_info_failed") }
+  if (!ok1) { proc.close(seq); return BleHandshakeState(false, false, deadProc, "", "", 0u32, 0u8, "send_info_failed", camBat, remBat) }
   val r1 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, id1, 0u16, 0u16, 5000u64)
   val devInfo = if (r1.ok) { bleParseDeviceInfo(r1.content) } else { BleDeviceInfo("", "") }
+  if (r1.ok) {
+    val ps1 = parseGetPowerOptionsResp(r1.content, camBat, remBat)
+    if (ps1.camOk) { camBat = ps1.camBattery }
+  }
   val devModel = devInfo.model.share()
   val devSerial = devInfo.serial.share()
 
@@ -396,22 +416,22 @@ private fun bleOpenAuthorizedSession(
   var myPub: Array<U8, 65> = [0u8; 65]
   if (!p256PublicKeyFromPrivate(myPub, priv)) {
     proc.close(seq)
-    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "p256_keygen_failed")
+    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "p256_keygen_failed", camBat, remBat)
   }
   val (ok3, id3) = bleSendDirectCmd(seq, proc, BLE_CMD_ENCRYPT_KEY_EXCHANGE, bleBuildKeyExchangeRequest(myPub), msgId, txSeq)
-  if (!ok3) { proc.close(seq); return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "send_kex_failed") }
+  if (!ok3) { proc.close(seq); return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "send_kex_failed", camBat, remBat) }
   val r3 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, id3, 0u16, 0u16, 6000u64)
   val camPubOpt: Bytes? = if (r3.ok) { bleParseKeyExchangePubKey(r3.content) } else { null }
   if (camPubOpt == null) {
     proc.close(seq)
-    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "kex_no_camera_pubkey")
+    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "kex_no_camera_pubkey", camBat, remBat)
   }
   var camPub: Array<U8, 65> = [0u8; 65]
   for (i in 0u64 until 65u64) { camPub[i] = camPubOpt[i] }
   var shared: Array<Secret<U8>, 32> = [0u8; 32]
   if (!p256SharedSecret(shared, priv, camPub)) {
     proc.close(seq)
-    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "p256_ecdh_failed")
+    return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "p256_ecdh_failed", camBat, remBat)
   }
   deriveLunaSessionKey(aesKeyOut, shared)
 
@@ -420,36 +440,45 @@ private fun bleOpenAuthorizedSession(
   optsA.push(115u32); optsA.push(114u32); optsA.push(110u32); optsA.push(85u32); optsA.push(156u32); optsA.push(135u32); optsA.push(103u32); optsA.push(150u32)
   val (okA, idA) = bleSendDirectCmd(seq, proc, BLE_CMD_GET_OPTIONS, bleBuildGetOptionsRequest(optsA), msgId, txSeq)
   if (okA) {
-    val _rA = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, idA, 0u16, 0u16, 4000u64)
+    val rA = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, idA, 0u16, 0u16, 4000u64)
+    if (rA.ok) {
+      val psA = parseGetPowerOptionsResp(rA.content, camBat, remBat)
+      if (psA.remoteOk) { remBat = psA.remoteBattery }
+    }
   }
 
   var optsB = Buf<U32>()
   optsB.push(149u32); optsB.push(11u32); optsB.push(147u32); optsB.push(167u32); optsB.push(157u32); optsB.push(158u32); optsB.push(180u32); optsB.push(20u32); optsB.push(165u32)
   val (okB, idB) = bleSendDirectCmd(seq, proc, BLE_CMD_GET_OPTIONS, bleBuildGetOptionsRequest(optsB), msgId, txSeq)
   if (okB) {
-    val _rB = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, idB, 0u16, 0u16, 4000u64)
+    val rB = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, idB, 0u16, 0u16, 4000u64)
+    if (rB.ok) {
+      val psB = parseGetPowerOptionsResp(rB.content, camBat, remBat)
+      if (psB.camOk) { camBat = psB.camBattery }
+      if (psB.remoteOk) { remBat = psB.remoteBattery }
+    }
   }
 
   val (ok4, id4) = bleSendDirectCmd(seq, proc, BLE_CMD_CHECK_AUTH, bleBuildCheckAuthRequest(callerName), msgId, txSeq)
-  if (!ok4) { proc.close(seq); return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "send_auth_check_failed") }
+  if (!ok4) { proc.close(seq); return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "send_auth_check_failed", camBat, remBat) }
   val r4 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, id4, 0u16, 0u16, 5000u64)
   val authSt = if (r4.ok) { bleParseCheckAuthStatus(r4.content) } else { -1i64 }
   if (authSt != 0i64) {
     val (ok5, _id5) = bleSendDirectCmd(seq, proc, BLE_CMD_REQUEST_AUTH, bleBuildRequestAuthRequest(), msgId, txSeq)
-    if (!ok5) { proc.close(seq); return BleHandshakeState(false, true, deadProc, devModel, devSerial, 0u32, 0u8, "request_auth_failed") }
+    if (!ok5) { proc.close(seq); return BleHandshakeState(false, true, deadProc, devModel, devSerial, 0u32, 0u8, "request_auth_failed", camBat, remBat) }
     val notif = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, false, emptyKey, 0u32, BLE_NOTIF_AUTH_RESULT, BLE_NOTIF_AUTH_CHECK_RESULT, 25000u64)
     if (!notif.ok) {
       proc.close(seq)
-      return BleHandshakeState(false, true, deadProc, devModel, devSerial, 0u32, 0u8, "awaiting_camera_screen_approval")
+      return BleHandshakeState(false, true, deadProc, devModel, devSerial, 0u32, 0u8, "awaiting_camera_screen_approval", camBat, remBat)
     }
     val an = bleParseAuthNotification(notif.content)
     if (an.result != 0i64) {
       proc.close(seq)
-      return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "camera_denied_authorization")
+      return BleHandshakeState(false, false, deadProc, devModel, devSerial, 0u32, 0u8, "camera_denied_authorization", camBat, remBat)
     }
   }
 
-  BleHandshakeState(true, false, proc, devModel, devSerial, msgId, txSeq, "")
+  BleHandshakeState(true, false, proc, devModel, devSerial, msgId, txSeq, "", camBat, remBat)
 }
 
 // Run full encrypted BLE session (P-256 ECDH + AES-128-GCM) to wake camera & read AP Wi-Fi credentials.
@@ -466,7 +495,7 @@ fun blePairAndReadWifi(
   var aesKey: Array<Secret<U8>, 16> = [0u8; 16]
   val hs = bleOpenAuthorizedSession(seq, helperPath, targetAddr, callerName, randPriv32, rxRaw, pendingFrames, aesKey)
   if (!hs.ok) {
-    return BlePairResult(false, hs.needsApproval, hs.model.share(), hs.serial.share(), "", "", hs.error.share())
+    return BlePairResult(false, hs.needsApproval, hs.model.share(), hs.serial.share(), "", "", hs.error.share(), hs.camBattery, hs.remoteBattery)
   }
   var proc = hs.proc
   var msgId = hs.msgId
@@ -476,17 +505,17 @@ fun blePairAndReadWifi(
 
   var wOpts = Buf<U32>(); wOpts.push(BLE_OPT_WIFI_INFO); wOpts.push(BLE_OPT_WIFI_CHANNEL_LIST); wOpts.push(BLE_OPT_WIFI_STATUS)
   val (ok6, id6) = bleSendEncryptedCmd(seq, proc, BLE_CMD_GET_OPTIONS, bleBuildGetOptionsRequest(wOpts), msgId, txSeq, aesKey, randNonce12)
-  if (!ok6) { proc.close(seq); return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "send_wifi_req_failed") }
+  if (!ok6) { proc.close(seq); return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "send_wifi_req_failed", hs.camBattery, hs.remoteBattery) }
   val r6 = waitBleReply(seq, proc, rxRaw, pendingFrames, connected, errOut, true, aesKey, id6, 0u16, 0u16, 8000u64)
   proc.close(seq)
   if (!r6.ok) {
-    return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "no_encrypted_wifi_reply")
+    return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "no_encrypted_wifi_reply", hs.camBattery, hs.remoteBattery)
   }
   val creds = bleParseWifiInfo(r6.content)
   if (!creds.ok) {
-    return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "empty_wifi_credentials")
+    return BlePairResult(false, false, hs.model.share(), hs.serial.share(), "", "", "empty_wifi_credentials", hs.camBattery, hs.remoteBattery)
   }
-  BlePairResult(true, false, hs.model.share(), hs.serial.share(), creds.ssid.share(), creds.password.share(), "")
+  BlePairResult(true, false, hs.model.share(), hs.serial.share(), creds.ssid.share(), creds.password.share(), "", hs.camBattery, hs.remoteBattery)
 }
 
 // Provision the camera over BLE into Station Mode (STA) so it joins an existing Wi-Fi router/hotspot

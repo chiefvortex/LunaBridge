@@ -16,9 +16,15 @@ struct CameraStatus: Decodable {
     let nearby: Bool
     let nearbyName: String
     let nearbyAddr: String
+    let autoConnect: Bool?
+    let lastError: String?
     let cameraIp: String?
     let cropMode: String
     let batteryPct: Int
+    let batteryCharging: Bool?
+    let remoteBatteryPct: Int?
+    let remoteCharging: Bool?
+    let remoteConnected: Bool?
     let tempC: Int
     let recording: Bool
     let framesDecoded: Int
@@ -43,7 +49,7 @@ struct CameraStatus: Decodable {
 
 struct AppBanner: Equatable {
     enum Severity { case info, warning, error }
-    enum ActionKind { case restartDaemon, reconnect }
+    enum ActionKind { case restartDaemon, reconnect, sleepToCharge }
 
     let key: String
     let severity: Severity
@@ -100,6 +106,22 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     var stationPassword = ""
     var stationIp = "" { didSet { UserDefaults.standard.set(stationIp, forKey: stationIpKey) } }
     var isProvisioningStation = false
+    var autoWakeNearby = false
+
+    var cameraCharging: Bool { status?.batteryCharging ?? false }
+    var remoteCharging: Bool { status?.remoteCharging ?? false }
+    var cameraBatteryText: String {
+        let pct = status?.batteryPct ?? -1
+        let chg = cameraCharging
+        if pct >= 0 { return chg ? "\(pct)% · Charging" : "\(pct)%" }
+        return chg ? "Charging" : "Unknown"
+    }
+    var remoteBatteryText: String {
+        let pct = status?.remoteBatteryPct ?? -1
+        let chg = remoteCharging
+        if pct >= 0 { return chg ? "\(pct)% · Charging" : "\(pct)%" }
+        return chg ? "Charging" : "Unknown"
+    }
 
     var isConnected: Bool { status?.connected ?? false }
     var isNearby: Bool { status?.nearby ?? false }
@@ -209,14 +231,15 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
             let replayDir = (FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser)
                 .appendingPathComponent("LunaBridge", isDirectory: true)
             try? FileManager.default.createDirectory(at: replayDir, withIntermediateDirectories: true)
-            var args = ["--auto-connect", "--crop", "4:3", "--http-port", "8421", "--decoder=auto", "--shm", "LunaBridgeFrames", "--replay-dir", replayDir.path]
+            var args = ["--crop", "4:3", "--http-port", "8421", "--decoder=auto", "--shm", "LunaBridgeFrames", "--replay-dir", replayDir.path]
             if let ble = resolveHelperBinary("luna-ble-macos") {
                 args.append(contentsOf: ["--ble-helper", ble.path])
             }
             p.arguments = args
             p.currentDirectoryURL = binURL.deletingLastPathComponent()
             var env = ProcessInfo.processInfo.environment
-            env["PATH"] = "\(binURL.deletingLastPathComponent().path):\(env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin")"
+            let basePath = env["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            env["PATH"] = "\(binURL.deletingLastPathComponent().path):\(basePath):/usr/sbin:/sbin:/opt/homebrew/bin"
             p.environment = env
             p.standardOutput = Pipe()
             p.standardError = Pipe()
@@ -267,6 +290,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
                 if let sh = st.sharpness, (0...2).contains(sh) { cameraSharpness = sh }
                 if let af = st.afMode, [1, 3, 6].contains(af) { afMode = af }
                 if let met = st.metering, (0...1).contains(met) { metering = met }
+                if let ac = st.autoConnect { autoWakeNearby = ac }
                 if !isProvisioningStation, let ip = st.cameraIp, !ip.isEmpty, ip != "192.168.42.1" {
                     useStationMode = true
                     stationIp = ip
@@ -292,12 +316,45 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
 
     private func evaluateHealth(_ st: CameraStatus) {
         var next: AppBanner?
-        if st.connected && stallPolls >= 5 {
+        let camChg = st.batteryCharging == true
+        let remChg = st.remoteCharging == true
+        let bleErr = st.lastError ?? ""
+        if bleErr.contains("bluetooth_3") {
+            next = AppBanner(
+                key: "ble_unauthorized",
+                severity: .error,
+                message: "macOS blocked Bluetooth for LunaBridge. Enable LunaBridge in System Settings -> Privacy & Security -> Bluetooth.",
+                actionLabel: "Retry",
+                actionKind: .reconnect
+            )
+        } else if bleErr.contains("bluetooth_4") {
+            next = AppBanner(
+                key: "ble_powered_off",
+                severity: .warning,
+                message: "Mac Bluetooth is turned off. Turn on Bluetooth so LunaBridge can wake Luna Ultra.",
+                actionLabel: nil,
+                actionKind: nil
+            )
+        } else if st.connected && stallPolls >= 5 {
             next = AppBanner(key: "stream_stalled", severity: .warning, message: "Video paused. Check camera Wi-Fi link.", actionLabel: "Reconnect", actionKind: .reconnect)
+        } else if remChg && !camChg {
+            next = AppBanner(
+                key: "remote_only_charging",
+                severity: .warning,
+                message: "Only Remote Pod is charging. Dock camera firmly into pod or plug USB-C into the camera body.",
+                actionLabel: st.connected ? "Sleep Camera" : nil,
+                actionKind: st.connected ? .sleepToCharge : nil
+            )
         } else if st.connected && st.tempC >= 55 {
             next = AppBanner(key: "high_temp_\(st.tempC / 5)", severity: .warning, message: "Camera warm (\(st.tempC)°C).", actionLabel: nil, actionKind: nil)
-        } else if st.connected && st.batteryPct >= 0 && st.batteryPct <= 15 {
-            next = AppBanner(key: "low_bat_\(st.batteryPct <= 5 ? 1 : 2)", severity: .warning, message: "Luna Ultra battery low (\(st.batteryPct)%).", actionLabel: nil, actionKind: nil)
+        } else if st.batteryPct >= 0 && st.batteryPct <= 15 && !camChg {
+            next = AppBanner(
+                key: "low_bat_\(st.batteryPct <= 5 ? 1 : 2)",
+                severity: .warning,
+                message: "Camera body battery low (\(st.batteryPct)%). Sleep camera so it can charge.",
+                actionLabel: st.connected ? "Sleep to Charge" : nil,
+                actionKind: st.connected ? .sleepToCharge : nil
+            )
         }
         healthBanner = (next != nil && !dismissedKeys.contains(next!.key)) ? next : nil
     }
@@ -321,6 +378,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         switch kind {
         case .restartDaemon: restartDaemon()
         case .reconnect: toggleConnection()
+        case .sleepToCharge: sleepCameraToCharge()
         }
     }
 
@@ -374,7 +432,19 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
             await fetchStatus()
             let nowConnected = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["connected"] as? Bool) ?? isConnected
             if !nowConnected {
-                showBanner(AppBanner(key: "connect_failed", severity: .warning, message: "Luna Ultra not found nearby. Wake camera and retry.", actionLabel: "Retry", actionKind: .reconnect))
+                let bat = status?.batteryPct ?? -1
+                let err = status?.lastError ?? ""
+                if err.contains("bluetooth_3") {
+                    showBanner(AppBanner(key: "connect_failed", severity: .error, message: "Allow LunaBridge in System Settings -> Privacy & Security -> Bluetooth, then click Connect.", actionLabel: "Retry", actionKind: .reconnect))
+                } else if err.contains("approval_required") {
+                    showBanner(AppBanner(key: "connect_failed", severity: .info, message: "Tap the green checkmark on the Luna Ultra screen to approve pairing, then click Connect.", actionLabel: "Connect", actionKind: .reconnect))
+                } else if status?.remoteCharging == true && status?.batteryCharging != true {
+                    showBanner(AppBanner(key: "connect_failed", severity: .warning, message: "Remote Pod is charged, but Camera Body is not charging or low. Plug USB-C directly into the camera body.", actionLabel: "Retry", actionKind: .reconnect))
+                } else if bat >= 0 && bat <= 5 && status?.batteryCharging != true {
+                    showBanner(AppBanner(key: "connect_failed", severity: .warning, message: "Camera Body battery depleted (\(bat)%). Charge the camera body directly via USB-C.", actionLabel: "Retry", actionKind: .reconnect))
+                } else {
+                    showBanner(AppBanner(key: "connect_failed", severity: .warning, message: "Luna Ultra not ready. Ensure camera body is charged and awake.", actionLabel: "Retry", actionKind: .reconnect))
+                }
             }
         }
     }
@@ -632,6 +702,25 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
             _ = try? await postJSON("api/station", body: "{\"mode\":\"ap\",\"resetBle\":\(resetBle)}")
             await fetchStatus()
             toast("Direct Camera AP (192.168.42.1)")
+        }
+    }
+
+    func sleepCameraToCharge() {
+        Task {
+            isBusy = true
+            defer { isBusy = false }
+            autoWakeNearby = false
+            _ = try? await postJSON("api/sleep")
+            await fetchStatus()
+            toast("Camera Wi-Fi closed for charging")
+        }
+    }
+
+    func setAutoWakeNearby(_ enabled: Bool) {
+        autoWakeNearby = enabled
+        Task {
+            _ = try? await postJSON("api/autoconnect", body: "{\"enabled\":\(enabled)}")
+            await fetchStatus()
         }
     }
 

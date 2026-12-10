@@ -234,6 +234,11 @@ fun parseRecordActiveJson(body: &Bytes): Bool {
   when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "active", false) }
 }
 
+fun parseAutoConnectJson(body: &Bytes): Bool {
+  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
+  when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "enabled", false) }
+}
+
 fun parseRefocusRestartJson(body: &Bytes): Bool {
   val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
   when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "restartLive", false) }
@@ -293,7 +298,8 @@ fun buildStatusJson(
   nearbyName: &String,
   nearbyAddr: &String,
   autoConnect: Bool,
-  cropMode: &String
+  cropMode: &String,
+  lastError: &String
 ): Bytes {
   var boxObj = jsonNull()
   if (link.tracking && link.trackData.rect.ok) {
@@ -311,11 +317,16 @@ fun buildStatusJson(
   root = root.with("nearbyName", jsonStr(nearbyName.share()))
   root = root.with("nearbyAddr", jsonStr(nearbyAddr.share()))
   root = root.with("autoConnect", jsonBool(autoConnect))
+  root = root.with("lastError", jsonStr(lastError.share()))
   root = root.with("cameraIp", jsonStr(cameraIp.share()))
   root = root.with("port", jsonNum(port.toF64()))
   root = root.with("shmName", jsonStr(shmName.share()))
   root = root.with("cropMode", jsonStr(cropMode.share()))
   root = root.with("batteryPct", jsonNum(link.battery.percent.toF64()))
+  root = root.with("batteryCharging", jsonBool(link.battery.onAdapter))
+  root = root.with("remoteBatteryPct", jsonNum(link.remoteBattery.percent.toF64()))
+  root = root.with("remoteCharging", jsonBool(link.remoteBattery.onAdapter))
+  root = root.with("remoteConnected", jsonBool(link.remoteConnected))
   root = root.with("tempC", jsonNum(link.temperature.valueC.toF64()))
   root = root.with("recording", jsonBool(link.recording))
   root = root.with("recordingSec", jsonNum(link.recordingSeconds.toF64()))

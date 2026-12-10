@@ -107,7 +107,7 @@ bundle_helpers() {
 }
 
 build_unsigned() {
-  echo "[lunabridge] Building self-contained ad-hoc LunaBridge.app (no CMIOExtension signing)..."
+  echo "[lunabridge] Building self-contained LunaBridge.app (host stage + MJPEG/OBS bridge, no CMIOExtension provisioning)..."
   xcodebuild \
     -project "${PROJ}" \
     -scheme LunaBridgeVirtualCamera \
@@ -116,8 +116,17 @@ build_unsigned() {
     CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
     build
   APP_PATH="${DERIVED}/Build/Products/Release/LunaBridge Virtual Camera.app"
+  rm -rf "${APP_PATH}/Contents/Library/SystemExtensions"
   bundle_helpers "${APP_PATH}"
-  codesign --force --deep --sign - "${APP_PATH}"
+  if [ "${LUNA_DEV_SIGN:-1}" != "0" ] && [ -n "${SIGN_HASH}" ]; then
+    echo "[lunabridge] Signing host LunaBridge.app + helpers with stable Apple Development identity (${SIGN_HASH}) for persistent macOS Bluetooth TCC..."
+    for bin in "${APP_PATH}/Contents/Helpers/"*; do
+      codesign --force --options runtime --sign "${SIGN_HASH}" "${bin}"
+    done
+    codesign --force --options runtime --identifier org.lunabridge.vcam --sign "${SIGN_HASH}" "${APP_PATH}"
+  else
+    codesign --force --deep --identifier org.lunabridge.vcam --sign - "${APP_PATH}"
+  fi
 }
 
 SIGNED_OK=0

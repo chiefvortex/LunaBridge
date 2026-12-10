@@ -87,7 +87,7 @@ fun detectWifiInterface(seq: &mut SeqGen, preferred: &String): String {
   if (os == OS_MACOS) {
     var args = Buf<String>()
     args.push("-listallhardwareports")
-    val (ok, out) = runCmdCapture(seq, "networksetup", args, 1500u64)
+    val (ok, out) = runCmdCapture(seq, "/usr/sbin/networksetup", args, 1500u64)
     if (ok) {
       val parsed = parseMacWifiDevice(String.fromUtf8(out) ?: "")
       if (parsed.utf8.len > 0u64) { return parsed }
@@ -105,7 +105,7 @@ fun queryInterfaceSsid(seq: &mut SeqGen, ifName: &String): String {
     var args = Buf<String>()
     args.push("-getairportnetwork")
     args.push(iface.share())
-    val (ok, out) = runCmdCapture(seq, "networksetup", args, 1500u64)
+    val (ok, out) = runCmdCapture(seq, "/usr/sbin/networksetup", args, 1500u64)
     if (!ok) { return "" }
     val txt = (String.fromUtf8(out) ?: "").trim()
     val colon = txt.split(": ")
@@ -139,8 +139,13 @@ fun joinCameraWifi(seq: &mut SeqGen, ifName: &String, ssid: &String, password: &
     args.push(iface.share())
     args.push(ssid.share())
     if (password.utf8.len > 0u64) { args.push(password.share()) }
-    val (ok, _) = runCmdCapture(seq, "networksetup", args, 8000u64)
-    return ok
+    val (ok, out) = runCmdCapture(seq, "/usr/sbin/networksetup", args, 8000u64)
+    if (!ok) { return false }
+    val txt = (String.fromUtf8(out) ?: "").trim()
+    if (txt.startsWith("Failed") || txt.startsWith("Could not") || txt.startsWith("Error:")) {
+      return false
+    }
+    return true
   }
   if (os == OS_LINUX) {
     var args = Buf<String>()

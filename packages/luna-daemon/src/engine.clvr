@@ -54,7 +54,9 @@ data EngineMetrics(
   val nearby: Bool,
   val lastProximityScanMs: U64,
   val lastAutoConnectMs: U64,
-  val lastVcamDemandMs: U64
+  val lastVcamDemandMs: U64,
+  val autoWakeEnabled: Bool,
+  val consecutiveWakeFailures: U32
 )
 
 data DaemonEngine(
@@ -69,14 +71,15 @@ data DaemonEngine(
   val metrics: EngineMetrics,
   val nearbyName: String,
   val nearbyAddr: String,
-  val cropMode: String
+  val cropMode: String,
+  val lastError: String
 )
 
 fun DaemonEngine.setState(&mut this, link: CameraLinkState, metrics: EngineMetrics) {
   this = DaemonEngine(
     this.config.share(), link, this.parser.share(), this.decoder.share(), this.parkedDetector,
     this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics,
-    this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share()
+    this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share(), this.lastError.share()
   )
 }
 
@@ -123,15 +126,17 @@ fun engineStart(seq: &mut SeqGen, cfg: DaemonConfig): DaemonEngine {
   var link = cameraLinkNew(cfg.isTeleLens)
   var parser = ucd2ParserNew()
   val hostCopy = cfg.cameraIp.share()
-  val camIdx = findCameraIfIndex(seq, cfg.wifiIf, cfg.ifIndex, false)
-  if (!cfg.autoConnect || camIdx > 0u64) {
-    val _ok = link.connectAndStart(parser, seq, hostCopy, cfg.port, camIdx)
+  val directCamIdx = findCameraIfIndex(seq, cfg.wifiIf, cfg.ifIndex, true)
+  if (directCamIdx > 0u64) {
+    val _ok = link.connectAndStart(parser, seq, hostCopy, cfg.port, directCamIdx)
+  } else if (hostCopy != "192.168.42.1") {
+    val _ok2 = link.connectAndStart(parser, seq, hostCopy, cfg.port, 0u64)
   }
 
   val now = luna_wall_ms(seq.next())
   val initNv12 = generateStubNv12Frame(dec.width, dec.height, 0u64)
-  val metrics = EngineMetrics(shm, 0u64, v4l, false, 0u64, 0u64, 0u64, now, false, false, 0u64, 0u64, 0u64)
-  DaemonEngine(cfg, link, parser, dec, parkedDetectorDefault(), replayBufferNew(30u64, 64u64), Buf<U8>(), initNv12, metrics, "", "", crop)
+  val metrics = EngineMetrics(shm, 0u64, v4l, false, 0u64, 0u64, 0u64, now, false, false, 0u64, 0u64, 0u64, cfg.autoConnect, 0u32)
+  DaemonEngine(cfg, link, parser, dec, parkedDetectorDefault(), replayBufferNew(30u64, 64u64), Buf<U8>(), initNv12, metrics, "", "", crop, "")
 }
 
 fun DaemonEngine.tryWakeAndConnect(&mut this, seq: &mut SeqGen, rng: &mut Rng): Bool {
@@ -146,13 +151,14 @@ fun DaemonEngine.tryWakeAndConnect(&mut this, seq: &mut SeqGen, rng: &mut Rng): 
 
   if (hostCopy != "192.168.42.1") {
     val okLan = link.connectAndStart(parser, seq, hostCopy, this.config.port, 0u64)
-    this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cropMode.share())
+    val lanErr = if (okLan) { "" } else { "station_tcp_connect_failed" }
+    this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cropMode.share(), lanErr)
     return okLan
   }
 
   val directIdx = findCameraIfIndex(seq, this.config.wifiIf, this.config.ifIndex, true)
   if (directIdx > 0u64 && link.connectAndStart(parser, seq, hostCopy, this.config.port, directIdx)) {
-    this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cropMode.share())
+    this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cropMode.share(), "")
     return true
   }
 
@@ -162,25 +168,51 @@ fun DaemonEngine.tryWakeAndConnect(&mut this, seq: &mut SeqGen, rng: &mut Rng): 
   var _i1 = rng.fill(randPriv)
   var _i2 = rng.fill(randNonce)
   val pr = blePairAndReadWifi(seq, this.config.bleHelper, targetAddr, "LunaBridge", randPriv, randNonce)
+  if (pr.camBattery.ok) { link = link.copy(battery = pr.camBattery) }
+  if (pr.remoteBattery.ok) { link = link.copy(remoteBattery = pr.remoteBattery, remoteConnected = true) }
   if (!pr.ok) {
-    this.setState(link, metrics)
+    val fails = metrics.consecutiveWakeFailures +% 1u32
+    val keepWake = if (fails >= 2u32) { false } else { metrics.autoWakeEnabled }
+    val bleErr = if (pr.error.utf8.len > 0u64) { pr.error.share() } else { "ble_wake_failed" }
+    this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics.copy(consecutiveWakeFailures = fails, autoWakeEnabled = keepWake), nName, nAddr, this.cropMode.share(), bleErr)
     return false
   }
   metrics = metrics.copy(nearby = true)
   if (pr.ssid.utf8.len > 0u64) { nName = pr.ssid.share() }
-  val _j = joinCameraWifi(seq, this.config.wifiIf, pr.ssid, pr.password)
 
+  // Give the camera's 5 GHz Wi-Fi AP 1.8s to spin up after BLE wake, and retry join up to 3 times.
+  val _apBoot = luna_sleep_ms(seq.next(), 1800u64)
+  var joined = false
   var camIdx = 0u64
-  var waitTry = 0u32
-  while (waitTry < 12u32) decreases (12u32 - waitTry) {
-    waitTry = waitTry + 1u32
-    camIdx = findCameraIfIndex(seq, this.config.wifiIf, this.config.ifIndex, true)
-    if (camIdx > 0u64) { break }
-    val _s = luna_sleep_ms(seq.next(), 350u64)
+  var joinTry = 0u32
+  while (joinTry < 3u32 && camIdx == 0u64) decreases (3u32 - joinTry) {
+    joinTry = joinTry + 1u32
+    if (joinCameraWifi(seq, this.config.wifiIf, pr.ssid, pr.password)) {
+      joined = true
+    }
+    var waitTry = 0u32
+    while (waitTry < 8u32) decreases (8u32 - waitTry) {
+      waitTry = waitTry + 1u32
+      camIdx = findCameraIfIndex(seq, this.config.wifiIf, this.config.ifIndex, true)
+      if (camIdx > 0u64) { break }
+      val _s = luna_sleep_ms(seq.next(), 350u64)
+    }
+    if (camIdx == 0u64 && joinTry < 3u32) {
+      val _retryWait = luna_sleep_ms(seq.next(), 1200u64)
+    }
   }
   if (camIdx == 0u64) { camIdx = findCameraIfIndex(seq, this.config.wifiIf, this.config.ifIndex, false) }
   val okConn = link.connectAndStart(parser, seq, hostCopy, this.config.port, camIdx)
-  this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cropMode.share())
+  var errOut = ""
+  if (okConn) {
+    metrics = metrics.copy(consecutiveWakeFailures = 0u32)
+  } else {
+    errOut = if (!joined) { "wifi_join_failed" } else { "camera_tcp_timeout" }
+    val fails2 = metrics.consecutiveWakeFailures +% 1u32
+    if (fails2 >= 2u32) { metrics = metrics.copy(consecutiveWakeFailures = fails2, autoWakeEnabled = false) }
+    else { metrics = metrics.copy(consecutiveWakeFailures = fails2) }
+  }
+  this = DaemonEngine(this.config.share(), link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), metrics, nName, nAddr, this.cropMode.share(), errOut)
   okConn
 }
 
@@ -226,29 +258,36 @@ fun DaemonEngine.tick(&mut this, seq: &mut SeqGen, rng: &mut Rng, timeoutMs: U64
     metrics = metrics.copy(fps = metrics.fpsCounter, fpsCounter = 0u64, fpsWindowStartMs = now)
   }
 
-  if (!link.connected && this.config.autoConnect) {
-    if (metrics.lastProximityScanMs == 0u64 || (now -% metrics.lastProximityScanMs >= 8000u64)) {
+  val canPassiveScan = this.config.bleHelper.utf8.len > 0u64 || metrics.autoWakeEnabled
+  var lastErr = this.lastError.share()
+  if (!link.connected && canPassiveScan) {
+    if (metrics.lastProximityScanMs == 0u64 || (now -% metrics.lastProximityScanMs >= 15000u64)) {
       metrics = metrics.copy(lastProximityScanMs = now)
-      val cands = bleScanCameras(seq, this.config.bleHelper, 2u64)
+      val (cands, scanErr) = bleScanCamerasWithError(seq, this.config.bleHelper, 2u64)
       if (cands.items.len > 0u64) {
         metrics = metrics.copy(nearby = true)
         nAddr = cands.items[0u64].address.share()
         nName = cands.items[0u64].name.share()
+        if (lastErr.startsWith("ERROR bluetooth")) { lastErr = "" }
       } else {
         metrics = metrics.copy(nearby = false)
+        if (scanErr.utf8.len > 0u64) { lastErr = scanErr.share() }
       }
     }
-    this = DaemonEngine(this.config.share(), link, parser, dec, parkedDet, replay, recFile, latest, metrics, nName, nAddr, this.cropMode.share())
-    val vcamHot = metrics.lastVcamDemandMs > 0u64 && (now -% metrics.lastVcamDemandMs < 5000u64)
-    if ((metrics.nearby || this.config.bleAddr.utf8.len > 0u64) &&
-        (metrics.lastAutoConnectMs == 0u64 || (now -% metrics.lastAutoConnectMs >= 12000u64) ||
-         (vcamHot && (now -% metrics.lastAutoConnectMs >= 5000u64)))) {
-      val _c = this.tryWakeAndConnect(seq, rng)
+    this = DaemonEngine(this.config.share(), link, parser, dec, parkedDet, replay, recFile, latest, metrics, nName, nAddr, this.cropMode.share(), lastErr)
+    if (metrics.autoWakeEnabled) {
+      val vcamHot = metrics.lastVcamDemandMs > 0u64 && (now -% metrics.lastVcamDemandMs < 5000u64)
+      if ((metrics.nearby || this.config.bleAddr.utf8.len > 0u64) &&
+          (metrics.lastAutoConnectMs == 0u64 || (now -% metrics.lastAutoConnectMs >= 20000u64) ||
+           (vcamHot && (now -% metrics.lastAutoConnectMs >= 8000u64)))) {
+        val _c = this.tryWakeAndConnect(seq, rng)
+      }
     }
     return
   }
 
-  this = DaemonEngine(this.config.share(), link, parser, dec, parkedDet, replay, recFile, latest, metrics, nName, nAddr, this.cropMode.share())
+  if (link.connected) { lastErr = "" }
+  this = DaemonEngine(this.config.share(), link, parser, dec, parkedDet, replay, recFile, latest, metrics, nName, nAddr, this.cropMode.share(), lastErr)
 }
 
 fun DaemonEngine.shutdown(&mut this, seq: &mut SeqGen) {
@@ -259,7 +298,7 @@ fun DaemonEngine.shutdown(&mut this, seq: &mut SeqGen) {
   val m = this.metrics
   if (m.shmHandle != 0u64) { val _s = luna_shm_close(seq.next(), m.shmHandle, 1u64) }
   if (m.v4l2Handle != 0u64) { val _v = luna_v4l2_close(seq.next(), m.v4l2Handle) }
-  this = DaemonEngine(this.config.share(), link, this.parser.share(), dec, this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), m.copy(shmHandle = 0u64, v4l2Handle = 0u64, shutdownRequested = true), this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share())
+  this = DaemonEngine(this.config.share(), link, this.parser.share(), dec, this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), m.copy(shmHandle = 0u64, v4l2Handle = 0u64, shutdownRequested = true), this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share(), this.lastError.share())
 }
 
 fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &HttpRequest): HttpResponse {
@@ -273,7 +312,8 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     val nName = this.nearbyName.share()
     val nAddr = this.nearbyAddr.share()
     val cMode = this.cropMode.share()
-    val j = buildStatusJson(ip, this.config.port, shm, this.link, this.metrics.framesDecoded, this.decoder.width, this.decoder.height, this.metrics.shmWriteSeq, this.metrics.parked, this.metrics.fps, this.metrics.nearby, nName, nAddr, this.config.autoConnect, cMode)
+    val lErr = this.lastError.share()
+    val j = buildStatusJson(ip, this.config.port, shm, this.link, this.metrics.framesDecoded, this.decoder.width, this.decoder.height, this.metrics.shmWriteSeq, this.metrics.parked, this.metrics.fps, this.metrics.nearby, nName, nAddr, this.metrics.autoWakeEnabled, cMode, lErr)
     return httpJsonOk(j)
   }
 
@@ -332,8 +372,8 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
       val _kf = linkC.sendCommand(seq, CMD_STREAM_IFRAME, Bytes())
     }
     val nextM = this.metrics.copy(shmHandle = nextShm, shmWriteSeq = nextSeq)
-    val cfgS = this.config.share(); val prsS = this.parser.share(); val pDet = this.parkedDetector; val rFile = this.recordingFile.share(); val nNameS = this.nearbyName.share(); val nAddrS = this.nearbyAddr.share()
-    this = DaemonEngine(cfgS, linkC, prsS, nextDec, pDet, rplS, rFile, nextNv12, nextM, nNameS, nAddrS, nextCrop)
+    val cfgS = this.config.share(); val prsS = this.parser.share(); val pDet = this.parkedDetector; val rFile = this.recordingFile.share(); val nNameS = this.nearbyName.share(); val nAddrS = this.nearbyAddr.share(); val lErrS = this.lastError.share()
+    this = DaemonEngine(cfgS, linkC, prsS, nextDec, pDet, rplS, rFile, nextNv12, nextM, nNameS, nAddrS, nextCrop, lErrS)
     var obj = jsonObject()
     obj = obj.with("ok", jsonBool(true))
     obj = obj.with("cropMode", jsonStr(this.cropMode.share()))
@@ -368,7 +408,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
         val _b = bleSetCameraWifiMode(seq, this.config.bleHelper, targetAddr, "LunaBridge", WIFI_MODE_AP, rp, rn)
       }
       val nextCfg = this.config.share().copy(cameraIp = "192.168.42.1")
-      this = DaemonEngine(nextCfg, link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share())
+      this = DaemonEngine(nextCfg, link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share(), "")
       return httpJsonOk(b"{\"ok\":true,\"mode\":\"ap\",\"cameraIp\":\"192.168.42.1\",\"connected\":false}")
     }
 
@@ -402,7 +442,7 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
     if (stIn.connectNow) {
       val _okC = link.connectAndStart(parser, seq, targetIp, nextCfg.port, 0u64)
     }
-    this = DaemonEngine(nextCfg, link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share())
+    this = DaemonEngine(nextCfg, link, parser, this.decoder.share(), this.parkedDetector, this.replay.share(), this.recordingFile.share(), this.latestNv12.share(), m, this.nearbyName.share(), this.nearbyAddr.share(), this.cropMode.share(), errMsg)
     var obj = jsonObject()
     obj = obj.with("ok", jsonBool(true))
     obj = obj.with("mode", jsonStr("sta"))
@@ -412,20 +452,43 @@ fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &Ht
   }
 
   if (req.method == "POST" && req.path == "/api/connect") {
+    this.setState(this.link, this.metrics.copy(consecutiveWakeFailures = 0u32))
     val _ok = this.tryWakeAndConnect(seq, rng)
     var obj = jsonObject()
     obj = obj.with("ok", jsonBool(true))
     obj = obj.with("connected", jsonBool(this.link.connected))
     obj = obj.with("nearbyName", jsonStr(this.nearbyName.share()))
+    obj = obj.with("lastError", jsonStr(this.lastError.share()))
+    obj = obj.with("batteryPct", jsonNum(this.link.battery.percent.toF64()))
+    obj = obj.with("batteryCharging", jsonBool(this.link.battery.onAdapter))
+    obj = obj.with("remoteBatteryPct", jsonNum(this.link.remoteBattery.percent.toF64()))
+    obj = obj.with("remoteCharging", jsonBool(this.link.remoteBattery.onAdapter))
     return httpJsonOk(strToBytes(obj.stringify()))
   }
 
   if (req.method == "POST" && req.path == "/api/disconnect") {
     var link = this.link
-    val m = this.metrics
+    val m = this.metrics.copy(autoWakeEnabled = false, consecutiveWakeFailures = 0u32)
     link.sendStopLiveAndDisconnect(seq)
     this.setState(link, m)
-    return httpJsonOk(b"{\"ok\":true,\"connected\":false}")
+    return httpJsonOk(b"{\"ok\":true,\"connected\":false,\"autoConnect\":false}")
+  }
+
+  if (req.method == "POST" && req.path == "/api/sleep") {
+    var link = this.link
+    val m = this.metrics.copy(autoWakeEnabled = false, consecutiveWakeFailures = 0u32)
+    link.sleepAndCloseWifi(seq)
+    this.setState(link, m)
+    return httpJsonOk(b"{\"ok\":true,\"connected\":false,\"autoConnect\":false,\"wifiClosed\":true}")
+  }
+
+  if (req.method == "POST" && req.path == "/api/autoconnect") {
+    val en = parseAutoConnectJson(req.body)
+    this.setState(this.link, this.metrics.copy(autoWakeEnabled = en, consecutiveWakeFailures = 0u32))
+    var obj = jsonObject()
+    obj = obj.with("ok", jsonBool(true))
+    obj = obj.with("autoConnect", jsonBool(en))
+    return httpJsonOk(strToBytes(obj.stringify()))
   }
 
   if (req.method == "POST" && req.path == "/api/gimbal") {

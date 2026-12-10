@@ -219,16 +219,25 @@ struct StageWindowView: View {
                         .frame(width: 8, height: 8)
                     if store.isConnected {
                         let fpsStr = String(format: "%.1f FPS", store.displayFPS)
+                        let bat = store.status?.batteryPct ?? -1
+                        let chg = store.cameraCharging
+                        let pod = store.status?.remoteBatteryPct ?? -1
+                        let podChg = store.remoteCharging
                         if showSpecDetail {
-                            let bat = store.status?.batteryPct ?? -1
-                            Text(bat >= 0 ? "\(store.streamWidth)×\(store.streamHeight) · \(fpsStr) · \(bat)%" : "\(store.streamWidth)×\(store.streamHeight) · \(fpsStr)")
+                            let camPart = bat >= 0 ? (chg ? "Cam ⚡\(bat)%" : "Cam \(bat)%") : (chg ? "Cam ⚡" : "")
+                            let podPart = pod >= 0 ? (podChg ? " · Pod ⚡\(pod)%" : " · Pod \(pod)%") : (podChg ? " · Pod ⚡" : "")
+                            let powerSuffix = (camPart + podPart).isEmpty ? "" : " · \(camPart)\(podPart)"
+                            Text("\(store.streamWidth)×\(store.streamHeight) · \(fpsStr)\(powerSuffix)")
                                 .font(.footnote.monospacedDigit().bold())
                         } else {
-                            Text("LIVE · \(fpsStr)")
+                            let batSuffix = bat >= 0 ? (chg ? " · ⚡ \(bat)%" : " · \(bat)%") : (chg ? " · ⚡ CHG" : "")
+                            Text("LIVE · \(fpsStr)\(batSuffix)")
                                 .font(.footnote.monospacedDigit().bold())
                         }
                     } else {
-                        Text(store.isNearby ? "NEARBY" : "STANDBY")
+                        let bat = store.status?.batteryPct ?? -1
+                        let batHint = bat >= 0 ? " · \(store.cameraCharging ? "⚡ " : "")\(bat)%" : ""
+                        Text((store.isNearby ? "NEARBY" : "STANDBY") + batHint)
                             .font(.footnote.monospaced().bold())
                     }
                 }
@@ -572,6 +581,32 @@ struct StageWindowView: View {
 
     @ViewBuilder
     private var rigSection: some View {
+        Section("Power & Charging") {
+            LabeledContent("Camera Body") {
+                HStack(spacing: 4) {
+                    if store.cameraCharging {
+                        Image(systemName: "bolt.fill").foregroundStyle(LunaTheme.Colors.live).font(.caption)
+                    }
+                    Text(store.cameraBatteryText).monospacedDigit()
+                }
+            }
+            if (store.status?.remoteBatteryPct ?? -1) >= 0 || store.remoteCharging {
+                LabeledContent("Remote Pod") {
+                    HStack(spacing: 4) {
+                        if store.remoteCharging {
+                            Image(systemName: "bolt.fill").foregroundStyle(LunaTheme.Colors.live).font(.caption)
+                        }
+                        Text(store.remoteBatteryText).monospacedDigit()
+                    }
+                }
+            }
+            Button("Sleep Camera to Charge", systemImage: "battery.100percent.bolt") {
+                store.sleepCameraToCharge()
+            }
+            .disabled(!store.isConnected && !store.autoWakeNearby)
+
+            Toggle("Auto-Wake Nearby Camera", isOn: Binding(get: { store.autoWakeNearby }, set: { store.setAutoWakeNearby($0) }))
+        }
         Section("Wi-Fi Mode") {
             Picker("Link", selection: Binding(get: { store.useStationMode }, set: { store.setNetworkMode(station: $0) })) {
                 Text("Direct AP").tag(false)

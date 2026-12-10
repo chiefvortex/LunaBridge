@@ -36,23 +36,28 @@ data CameraLinkState(
   val remain: LunaRemainInfo,
   val stopLiveCount: U64,
   val pendingImageGetId: U32,
-  val pendingZoomGetId: U32
+  val pendingZoomGetId: U32,
+  val remoteBattery: LunaBatteryInfo,
+  val remoteConnected: Bool,
+  val pendingPowerGetId: U32
 )
 
 fun cameraLinkNew(isTele: Bool): CameraLinkState {
   val emptyRect = TrackRect(false, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
   val emptyTrack = TrackData(false, 0u64, 0u64, 0u64, emptyRect, 0u32)
+  val emptyBat = LunaBatteryInfo(false, -1i32, 0i32, false)
   CameraLinkState(
     false, 0u64, 1u8, 100u32,
     0u64, 0u64, 0u64, 0u64, 0u64, 0u64, false, false,
     GimbalAngle(false, 0i32, 0.0f32, 0.0f32, 0.0f32),
     1.0, isTele, imageSettingsDefault(),
     false, 0u32, false, 0u64, emptyTrack, emptyRect,
-    LunaBatteryInfo(false, -1i32, 0i32, false),
+    emptyBat,
     LunaStorageState(false, 0u64, 0u64, 0u64, 0u64),
     LunaTemperatureInfo(false, 0u64, 0i32, 0u64),
     LunaRemainInfo(false, 0u64, 0u64),
-    0u64, 0u32, 0u32
+    0u64, 0u32, 0u32,
+    emptyBat, false, 0u32
   )
 }
 
@@ -92,6 +97,13 @@ fun CameraLinkState.requestImageSettings(&mut this, seq: &mut SeqGen): Bool {
   this.sendCommand(seq, CMD_GET_PHOTOGRAPHY_OPTIONS, imageSettingsGetBody(FUNCTION_MODE_VIDEO))
 }
 
+fun CameraLinkState.requestPowerStatus(&mut this, seq: &mut SeqGen): Bool {
+  if (!this.connected || this.sockHandle == 0u64) { return false }
+  val reqId = this.nextMsgId
+  this = this.copy(pendingPowerGetId = reqId)
+  this.sendCommand(seq, CMD_GET_OPTIONS, buildGetPowerOptionsBody())
+}
+
 fun CameraLinkState.connectAndStart(
   &mut this,
   parser: &mut Ucd2StreamParser,
@@ -116,7 +128,8 @@ fun CameraLinkState.connectAndStart(
     liveStoppedSent = false,
     lastTrackFrameMs = 0u64,
     pendingImageGetId = 0u32,
-    pendingZoomGetId = 0u32
+    pendingZoomGetId = 0u32,
+    pendingPowerGetId = 0u32
   )
 
   var gbuf = Bytes.zeros(256u64)
@@ -139,6 +152,7 @@ fun CameraLinkState.connectAndStart(
   ignB = this.sendCommand(seq, CMD_GET_STORAGE, buildGetStorageBody(CARD_LOC_CAMERA_SD))
   ignB = this.requestZoom(seq)
   ignB = this.requestImageSettings(seq)
+  ignB = this.requestPowerStatus(seq)
   this = this.copy(liveStarted = okLive)
   okLive
 }
@@ -167,7 +181,29 @@ fun CameraLinkState.sendStopLiveAndDisconnect(&mut this, seq: &mut SeqGen) {
     liveStarted = false,
     lastTrackFrameMs = 0u64,
     pendingImageGetId = 0u32,
-    pendingZoomGetId = 0u32
+    pendingZoomGetId = 0u32,
+    pendingPowerGetId = 0u32
+  )
+}
+
+fun CameraLinkState.sleepAndCloseWifi(&mut this, seq: &mut SeqGen) {
+  if (this.connected && this.sockHandle != 0u64) {
+    if (!this.liveStoppedSent) {
+      val _ = this.sendCommand(seq, CMD_STOP_LIVE, Bytes())
+      this = this.copy(liveStoppedSent = true, stopLiveCount = this.stopLiveCount +% 1u64)
+    }
+    val _w = this.sendCommand(seq, CMD_CLOSE_CAMERA_WIFI, Bytes())
+    val _sl = luna_sleep_ms(seq.next(), 80u64)
+    val _ = luna_net_close_pinned(seq.next(), this.sockHandle)
+  }
+  this = this.copy(
+    connected = false,
+    sockHandle = 0u64,
+    liveStarted = false,
+    lastTrackFrameMs = 0u64,
+    pendingImageGetId = 0u32,
+    pendingZoomGetId = 0u32,
+    pendingPowerGetId = 0u32
   )
 }
 
@@ -187,6 +223,7 @@ fun CameraLinkState.poll(
   if (now -% this.lastKeepAliveMs >= 10000u64) {
     this = this.copy(lastKeepAliveMs = now)
     val _ = this.sendCommand(seq, CMD_PREVIEW_MODE_GET, Bytes())
+    val _p = this.requestPowerStatus(seq)
   }
   if (now -% this.lastStoragePollMs >= 30000u64) {
     this = this.copy(lastStoragePollMs = now)
@@ -208,7 +245,8 @@ fun CameraLinkState.poll(
         liveStarted = false,
         lastTrackFrameMs = 0u64,
         pendingImageGetId = 0u32,
-        pendingZoomGetId = 0u32
+        pendingZoomGetId = 0u32,
+        pendingPowerGetId = 0u32
       )
       break
     } else {
@@ -259,8 +297,29 @@ fun CameraLinkState.handleMessage(
 ) {
   val code = msg.code
   if (code == NOTIF_BATTERY_UPDATE || code == NOTIF_BATTERY_LOW) {
-    val bat = tryParseBattery(msg.payload)
+    val bat = tryParseBatteryIncremental(msg.payload, this.battery)
     if (bat.ok) { this = this.copy(battery = bat) }
+    return
+  }
+  if (code == NOTIF_DETACHABLE_SCREEN_BATTERY_UPDATE) {
+    val (rBat, rConn) = tryParseScreenBattery(msg.payload, this.remoteBattery)
+    if (rBat.ok) { this = this.copy(remoteBattery = rBat, remoteConnected = rConn) }
+    return
+  }
+  if (code == NOTIF_CHARGE_BOX_BATTERY_UPDATE || code == NOTIF_CHARGE_BOX_CONNECT_STATUS) {
+    val (cBat, cConn) = tryParseChargeboxBattery(msg.payload, this.remoteBattery)
+    if (cBat.ok) { this = this.copy(remoteBattery = cBat, remoteConnected = cConn) }
+    return
+  }
+  if (code == CMD_GET_OPTIONS) {
+    val ps = parseGetPowerOptionsResp(msg.payload, this.battery, this.remoteBattery)
+    var next = this
+    if (ps.camOk) { next = next.copy(battery = ps.camBattery) }
+    if (ps.remoteOk) { next = next.copy(remoteBattery = ps.remoteBattery, remoteConnected = ps.remoteConnected) }
+    if (ps.tempOk && next.temperature.valueC == 0i32) {
+      next = next.copy(temperature = LunaTemperatureInfo(true, 0u64, ps.tempC, 0u64))
+    }
+    this = next
     return
   }
   if (code == NOTIF_STORAGE_UPDATE || code == CMD_GET_STORAGE) {
@@ -320,6 +379,16 @@ fun CameraLinkState.handleMessage(
       val im = imageSettingsTryParseWrapped(msg.payload, this.image)
       if (im.ok) { this = this.copy(image = im, pendingImageGetId = 0u32) }
       else { this = this.copy(pendingImageGetId = 0u32) }
+    }
+    if (this.pendingPowerGetId != 0u32 && mid == this.pendingPowerGetId) {
+      val ps = parseGetPowerOptionsResp(msg.payload, this.battery, this.remoteBattery)
+      var next = this.copy(pendingPowerGetId = 0u32)
+      if (ps.camOk) { next = next.copy(battery = ps.camBattery) }
+      if (ps.remoteOk) { next = next.copy(remoteBattery = ps.remoteBattery, remoteConnected = ps.remoteConnected) }
+      if (ps.tempOk && next.temperature.valueC == 0i32) {
+        next = next.copy(temperature = LunaTemperatureInfo(true, 0u64, ps.tempC, 0u64))
+      }
+      this = next
     }
     val ga = gimbalTryParseAngle(msg.payload)
     if (ga.ok && (ga.grf != 0i32 || ga.yaw != 0.0f32 || ga.pitch != 0.0f32)) {

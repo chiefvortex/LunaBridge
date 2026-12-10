@@ -129,6 +129,26 @@ fun testProtoAndProtocol(err: &mut Out) {
   // Telemetry battery: measured 0A 04 08 00 10 63 -> level 99%
   val bat = tryParseBattery(b"\x0a\x04\x08\x00\x10\x63")
   assertTrue(err, bat.ok && bat.percent == 99i32 && !bat.onAdapter, b"battery 99% fixture")
+  // Pure adapter plug-in notification (0A 02 08 01: power_type=1 without battery_level) preserves 99% and flips onAdapter
+  val batPlugged = tryParseBatteryIncremental(b"\x0a\x02\x08\x01", bat)
+  assertTrue(err, batPlugged.ok && batPlugged.percent == 99i32 && batPlugged.onAdapter, b"pure adapter plug notification")
+  val batUnplugged = tryParseBatteryIncremental(b"\x0a\x02\x08\x00", batPlugged)
+  assertTrue(err, batUnplugged.ok && batUnplugged.percent == 99i32 && !batUnplugged.onAdapter, b"pure adapter unplug notification")
+
+  // GetOptions([11, 77, 85, 180]) dual-battery response: camera body 14% on battery + remote screen pod 100% fast-charging
+  var camB = Bytes(); protoWriteVarintField(camB, 1u32, 0u64); protoWriteVarintField(camB, 2u32, 14u64)
+  var podB = Bytes(); protoWriteVarintField(podB, 1u32, 2u64); protoWriteVarintField(podB, 2u32, 100u64); protoWriteVarintField(podB, 3u32, 1u64)
+  var optsMsg = Bytes()
+  protoWriteBytesField(optsMsg, OPT_BATTERY_STATUS, camB)
+  protoWriteBytesField(optsMsg, OPT_SCREEN_BATTERY_INFO, podB)
+  protoWriteVarintField(optsMsg, OPT_TEMP_VALUE, 38u64)
+  var getOptsResp = Bytes()
+  protoWriteBytesField(getOptsResp, 2u32, optsMsg)
+  val emptyB = LunaBatteryInfo(false, -1i32, 0i32, false)
+  val pSnap = parseGetPowerOptionsResp(getOptsResp, emptyB, emptyB)
+  assertTrue(err, pSnap.camOk && pSnap.camBattery.percent == 14i32 && !pSnap.camBattery.onAdapter, b"power options camera battery")
+  assertTrue(err, pSnap.remoteOk && pSnap.remoteBattery.percent == 100i32 && pSnap.remoteBattery.onAdapter && pSnap.remoteConnected, b"power options remote pod charging")
+  assertTrue(err, pSnap.tempOk && pSnap.tempC == 38i32, b"power options temp")
 
   // Capture stopped file
   var stopResp = Bytes()

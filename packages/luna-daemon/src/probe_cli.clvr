@@ -91,6 +91,14 @@ fun runProbe(out: &mut Out, rng: &mut Rng, args: &Args) {
     appendStr(hdr, pr.serial)
     hdr.append(b" ssid=")
     appendStr(hdr, pr.ssid)
+    hdr.append(b" camBat=")
+    if (pr.camBattery.percent >= 0i32) { strFmtU64(hdr, pr.camBattery.percent.truncU32().toU64()) } else { hdr.append(b"-1") }
+    hdr.append(b" camChg=")
+    hdr.append(if (pr.camBattery.onAdapter) { b"true" } else { b"false" })
+    hdr.append(b" podBat=")
+    if (pr.remoteBattery.percent >= 0i32) { strFmtU64(hdr, pr.remoteBattery.percent.truncU32().toU64()) } else { hdr.append(b"-1") }
+    hdr.append(b" podChg=")
+    hdr.append(if (pr.remoteBattery.onAdapter) { b"true" } else { b"false" })
     if (strToBytes(pr.error).len > 0u64) {
       hdr.append(b" error=")
       appendStr(hdr, pr.error)

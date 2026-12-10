@@ -8,7 +8,8 @@ struct MenuBarPopoverView: View {
         if store.isConnected {
             let fpsStr = String(format: "%.1f FPS", store.displayFPS)
             let bat = store.status?.batteryPct ?? -1
-            return bat >= 0 ? "Live · \(fpsStr) · \(bat)%" : "Live · \(fpsStr)"
+            let chg = store.cameraCharging ? "⚡ " : ""
+            return bat >= 0 ? "Live · \(fpsStr) · \(chg)\(bat)%" : (store.cameraCharging ? "Live · \(fpsStr) · ⚡ Charging" : "Live · \(fpsStr)")
         }
         if store.isNearby {
             return "Nearby · \(store.status?.nearbyName ?? "Luna Ultra")"
@@ -77,6 +78,14 @@ struct MenuBarPopoverView: View {
                 }
                 .menuStyle(.borderedButton)
                 .fixedSize()
+            }
+
+            if store.isConnected {
+                Button("Sleep Camera to Charge", systemImage: "battery.100percent.bolt") {
+                    store.sleepCameraToCharge()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
 
             Divider()
