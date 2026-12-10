@@ -17,7 +17,7 @@ Turn the camera on nearby, hit connect, and you get a 30 fps hardware-decoded li
   - Switch `AF-C`, `Showcase` (close-up), and `AF-S` with `Face Priority` or `Matrix` metering, plus one-click `Snap Focus Now`.
   - Toggle between smooth auto exposure and locked manual ISO, shutter, and Kelvin white balance.
   - Save the last 15 seconds of raw HEVC at any moment to `~/Movies/LunaBridge`.
-- **Formally Verified Core**: `clever prove` verifies overflow-free UCD2 framing, protobuf tags, zig-zag math, ring buffer bounds, and gimbal clamps. `clever secrets` enforces branch-free constant-time P-256 and AES-GCM execution.
+- **Formally Verified Core**: `clever prove` discharges 15 bit-vector laws covering UCD2 framing, protobuf tags, zig-zag math, message ID wrap, Annex-B start codes, ring buffer seqlocks, and NV12 geometry, backed by 11 deterministic property-based test suites and branch-free constant-time `clever secrets` P-256 and AES-GCM verification.
 - **Linux Support**: Pure C11 POSIX shim (`native/shim/luna_os_shim.c`) with `v4l2loopback`, `ffmpeg` decode, and BlueZ BLE pairing (`native/ble-linux/luna_ble_bluez.py`).
 
 ## Bypassing the Single-Wi-Fi Problem on Mac
@@ -51,7 +51,7 @@ I want this repo to be useful out of the box without overselling where things st
 ### Build & Run (Zero Apple Certificate Needed)
 
 ```bash
-git clone -b mac-linux-clever <YOUR_FORK_URL>
+git clone https://github.com/chiefvortex/LunaBridge.git
 cd LunaBridge
 make macos-app
 ```

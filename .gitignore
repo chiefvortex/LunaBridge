@@ -57,6 +57,8 @@ tools/usb-baseline.tsv
 .env
 .env.*
 *.token
+*.creds
+.paired_camera.creds
 
 
 # NuGet-Paketcache fuer die C++/WinRT-Projekte (wird per restore neu geholt)
