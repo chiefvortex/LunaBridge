@@ -1,24 +1,10 @@
 package luna.proto
 
 // Deep tracking (cmd 208/230/231/237/238/239/243/244/246) & 9-anchor / free composition.
-
-const TRACK_STATE_UNKNOWN: U64 = 0u64
 const TRACK_STATE_START: U64 = 1u64
 const TRACK_STATE_ACTIVE: U64 = 2u64
 const TRACK_STATE_RECOVERING: U64 = 3u64
-const TRACK_STATE_END: U64 = 4u64
 const TRACK_STATE_DETECTING: U64 = 5u64
-
-const TRACK_END_UNKNOWN: U64 = 0u64
-const TRACK_END_ERROR: U64 = 1u64
-const TRACK_END_USER_CANCEL: U64 = 2u64
-const TRACK_END_LOST: U64 = 3u64
-const TRACK_END_FUNC_MODE_SWITCH: U64 = 4u64
-const TRACK_END_DETECT_TIMEOUT: U64 = 5u64
-
-const TRACK_TARGET_UNSPECIFIED: U64 = 0u64
-const TRACK_TARGET_SINGLE_PERSON: U64 = 1u64
-const TRACK_TARGET_MULTI_PERSON: U64 = 2u64
 
 // Measured Insta360 app composition coordinates (not 0.500!).
 const COMP_CENTER_X: F64 = 0.470
@@ -29,7 +15,7 @@ const COMP_MARKER_W: F64 = 0.0591
 const COMP_MARKER_H: F64 = 0.1051
 const COMP_ANCHOR_TOLERANCE: F64 = 0.05
 
-// 9 anchors: 0=TopLeft, 1=Top, 2=TopRight, 3=Left, 4=Center, 5=Right, 6=BottomLeft, 7=Bottom, 8=BottomRight
+// 9 anchors: 0=TopLeft..8=BottomRight
 const ANCHOR_TOP_LEFT: U32 = 0u32
 const ANCHOR_TOP: U32 = 1u32
 const ANCHOR_TOP_RIGHT: U32 = 2u32
@@ -45,13 +31,11 @@ data TrackRect(val ok: Bool, val x: F32, val y: F32, val width: F32, val height:
 data TrackData(val ok: Bool, val timestamp: U64, val state: U64, val result: U64, val rect: TrackRect, val candidates: U32)
 data TrackReport(val ok: Bool, val state: U64, val endReason: U64, val detectCountdown: U64, val detectCount: U64)
 
-fun TrackData.isTracking(&this): Bool =
-  this.ok && (this.state == TRACK_STATE_START || this.state == TRACK_STATE_ACTIVE || this.state == TRACK_STATE_RECOVERING || this.state == TRACK_STATE_DETECTING)
+private fun isActiveTrackState(s: U64): Bool =
+  s == TRACK_STATE_START || s == TRACK_STATE_ACTIVE || s == TRACK_STATE_RECOVERING || s == TRACK_STATE_DETECTING
 
-fun TrackReport.isTracking(&this): Bool =
-  this.ok && (this.state == TRACK_STATE_START || this.state == TRACK_STATE_ACTIVE || this.state == TRACK_STATE_RECOVERING || this.state == TRACK_STATE_DETECTING)
-
-fun TrackRect.isEmpty(&this): Bool = !this.ok || this.width <= 0.0f32 || this.height <= 0.0f32
+fun TrackData.isTracking(&this): Bool = this.ok && isActiveTrackState(this.state)
+fun TrackReport.isTracking(&this): Bool = this.ok && isActiveTrackState(this.state)
 
 fun compositionAnchorPoint(anchor: U32): CompPoint {
   if (anchor == ANCHOR_TOP_LEFT) { return CompPoint(COMP_CENTER_X - COMP_SIDE_OFFSET_X, COMP_CENTER_Y - COMP_SIDE_OFFSET_Y) }
@@ -98,12 +82,6 @@ fun nearestCompositionAnchor(pointX: F64, pointY: F64): U32 {
   if (bestDist <= COMP_ANCHOR_TOLERANCE) { best } else { 255u32 }
 }
 
-fun trackOpenBody(mode: U64): Bytes {
-  var out = Bytes()
-  protoWriteVarintField(out, 1u32, mode)
-  out
-}
-
 fun trackOpenWithRectBody(x: F64, y: F64, w: F64, h: F64, timestampMs: U64): Bytes {
   var out = Bytes()
   protoWriteVarintField(out, 1u32, timestampMs)
@@ -116,15 +94,6 @@ fun trackOpenWithRectBody(x: F64, y: F64, w: F64, h: F64, timestampMs: U64): Byt
 
 fun trackCompositionBody(x: F64, y: F64, w: F64, h: F64, timestampMs: U64): Bytes =
   trackOpenWithRectBody(x, y, w, h, timestampMs)
-
-fun trackSwitchTargetBody(x: F64, y: F64, w: F64, h: F64): Bytes {
-  var out = Bytes()
-  protoWriteFloatField(out, 1u32, x.toF32())
-  protoWriteFloatField(out, 2u32, y.toF32())
-  protoWriteFloatField(out, 3u32, w.toF32())
-  protoWriteFloatField(out, 4u32, h.toF32())
-  out
-}
 
 fun trackParseRect(payload: &Bytes): TrackRect {
   var x = 0.0f32

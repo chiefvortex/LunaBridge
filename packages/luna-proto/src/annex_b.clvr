@@ -6,22 +6,18 @@ package luna.proto
 
 data NalUnit(val offset: U64, val length: U64, val startCodeLen: U64, val nalType: U8)
 
-fun NalUnit.payloadOffset(&this): U64 = this.offset +% this.startCodeLen
-
 fun splitNalUnits(raw: &Bytes): Buf<NalUnit> {
   var starts = Buf<U64>()
   var scLens = Buf<U64>()
   var i = 0u64
   while (i + 3u64 <= raw.len) decreases (raw.len - i) {
-    if (raw[i] == 0u8 && raw[i +% 1u64] == 0u8 && raw[i +% 2u64] == 1u8) {
-      var off = i
-      var sc = 3u64
-      if (i > 0u64 && raw[i - 1u64] == 0u8 && (i < 2u64 || raw[i - 2u64] != 0u8)) {
-        off = i - 1u64
-        sc = 4u64
-      }
-      starts.push(off)
-      scLens.push(sc)
+    if (i + 4u64 <= raw.len && raw[i] == 0u8 && raw[i +% 1u64] == 0u8 && raw[i +% 2u64] == 0u8 && raw[i +% 3u64] == 1u8) {
+      starts.push(i)
+      scLens.push(4u64)
+      i = i + 4u64
+    } else if (raw[i] == 0u8 && raw[i +% 1u64] == 0u8 && raw[i +% 2u64] == 1u8) {
+      starts.push(i)
+      scLens.push(3u64)
       i = i + 3u64
     } else {
       i = i + 1u64

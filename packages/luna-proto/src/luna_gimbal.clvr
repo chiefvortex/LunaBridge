@@ -4,25 +4,18 @@ package luna.proto
 
 const GIMBAL_ACTION_MOVE: U64 = 1u64
 const GIMBAL_ACTION_BACK_CENTER: U64 = 2u64
-const GIMBAL_ACTION_FLIP: U64 = 3u64
-const GIMBAL_ACTION_CALI: U64 = 4u64
 const GIMBAL_ACTION_SET_ANGLE: U64 = 5u64
-const GIMBAL_ACTION_GET_ANGLE: U64 = 6u64
-
 const STICK_RANGE: I32 = 99i32
 const STICK_DEG_PER_SEC_PER_UNIT: F64 = 0.0688
 
 data GimbalAngle(val ok: Bool, val grf: I32, val roll: F32, val pitch: F32, val yaw: F32)
 
 fun gimbalActionBody(action: U64): Bytes {
-  var out = Bytes()
-  protoWriteVarintField(out, 1u32, action)
-  out
+  var out = Bytes(); protoWriteVarintField(out, 1u32, action); out
 }
-
-fun gimbalGetAngleBody(): Bytes = gimbalActionBody(GIMBAL_ACTION_GET_ANGLE)
 fun gimbalBackCenterBody(): Bytes = gimbalActionBody(GIMBAL_ACTION_BACK_CENTER)
 fun gimbalWakeBody(): Bytes = b"\x08\x05"
+fun gimbalIdleFileStateBody(): Bytes = b"\x08\x01"
 fun gimbalRequestWakeupBody(): Bytes = b"\x08\x01"
 
 // cmd 226 SET_ANGLE: {1: 5, 5: {1: roll(f32), 2: pitch(f32), 3: yaw(f32)}}
@@ -56,8 +49,6 @@ fun gimbalStickBody(upDown0: I32, leftRight0: I32): Bytes {
   protoWriteBytesField(out, 2u32, inner)
   out
 }
-
-fun gimbalStickReleaseBody(): Bytes = gimbalStickBody(0i32, 0i32)
 
 fun gimbalStickUnitsFor(degPerSec: F64): I32 {
   if (degPerSec == 0.0 || degPerSec != degPerSec) { return 0i32 }

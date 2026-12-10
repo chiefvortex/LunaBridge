@@ -12,6 +12,110 @@ private fun assertTrue(err: &mut Out, cond: Bool, msg: &Bytes) {
   }
 }
 
+private data DaemonRng(val s: U64)
+
+fun DaemonRng.next(&mut this): U64 {
+  var x = this.s
+  if (x == 0u64) { x = 0x9E3779B97F4A7C15u64 }
+  x = x ^ (x >> 12); x = x ^ (x << 25); x = x ^ (x >> 27)
+  this = DaemonRng(x)
+  x *% 0x2545F4914F6CDD1Du64
+}
+
+private fun testPropertiesDaemon(err: &mut Out, seq: &mut SeqGen, rng: &mut Rng) {
+  var prng = DaemonRng(0xD1B54A32D192ED03u64)
+  var eng = engineStart(seq, defaultDaemonConfig().copy(decoderMode = DecoderMode.DecoderStub, shmName = "LunaPropTestShm"))
+
+  // P8: /api/crop across known & random modes -> even width/height & matching /frame.nv12 size
+  var cropModes = Buf<String>()
+  cropModes.push("4:3"); cropModes.push("16:9"); cropModes.push("1080p"); cropModes.push("1:1"); cropModes.push("9:16")
+  for (_t in 0u64 until 100u64) {
+    val pick = prng.next() % 6u64
+    var mBytes = Bytes()
+    if (pick < 5u64) { appendStr(mBytes, cropModes[pick]) }
+    else { for (_k in 0u64 until (1u64 + prng.next() % 6u64)) { mBytes.push((97u64 + prng.next() % 26u64).truncU8()) } }
+    var cBody = Bytes(); cBody.append(b"{\"mode\":\""); cBody.append(mBytes); cBody.append(b"\"}")
+    val cr = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/crop", "", cBody))
+    assertTrue(err, cr.statusCode == 200u32 && (eng.decoder.width & 1u32) == 0u32 && (eng.decoder.height & 1u32) == 0u32, b"P8 even dims")
+    val fr = eng.handleHttp(seq, rng, HttpRequest("GET", "/frame.nv12", "since=0", Bytes()))
+    assertTrue(err, fr.statusCode == 200u32 && fr.body.len == 16u64 +% nv12FrameBytes(eng.decoder.width.toU64(), eng.decoder.height.toU64()), b"P8 nv12 size")
+  }
+
+  // P9: parseMacWifiDevice across shuffled hardware port blocks
+  for (_t in 0u64 until 100u64) {
+    val isAirport = (prng.next() & 1u64) == 1u64
+    val wifiDigit = (48u64 + prng.next() % 9u64).truncU8()
+    var expDevB = Bytes(); expDevB.append(b"en"); expDevB.push(wifiDigit)
+    val expDev = String.fromUtf8(copyBytes(expDevB)) ?: "en0"
+    var wifiBlkB = Bytes()
+    wifiBlkB.append(if (isAirport) { b"Hardware Port: AirPort\nDevice: " } else { b"Hardware Port: Wi-Fi\nDevice: " })
+    wifiBlkB.append(expDevB); wifiBlkB.append(b"\nEthernet Address: aa:bb:cc:dd:ee:ff\n")
+    var blocks = Buf<String>()
+    blocks.push("Hardware Port: Ethernet\nDevice: en9\nEthernet Address: 00:11:22:33:44:55\n")
+    blocks.push("Hardware Port: Thunderbolt Bridge\nDevice: bridge0\nEthernet Address: 11:22:33:44:55:66\n")
+    blocks.push("Hardware Port: USB 10/100 LAN\nDevice: en8\nEthernet Address: 22:33:44:55:66:77\n")
+    blocks.push(String.fromUtf8(wifiBlkB) ?: "")
+    var perm: Array<U64, 4> = [0u64, 1u64, 2u64, 3u64]
+    for (i in 0u64 until 3u64) {
+      val j = i +% (prng.next() % (4u64 - i))
+      val tmp = perm[i]; perm[i] = perm[j]; perm[j] = tmp
+    }
+    var joined = Bytes()
+    for (i in 0u64 until 4u64) { appendStr(joined, blocks[perm[i]]); joined.push(10u8) }
+    val joinedStr = String.fromUtf8(joined) ?: ""
+    assertTrue(err, parseMacWifiDevice(joinedStr) == expDev, b"P9 parseMacWifiDevice")
+  }
+
+  // P10: /frame.nv12?since=<seq> 304 vs 200 + fuzzed JSON bodies across /api/* never crash
+  var fuzzRoutes = Buf<String>()
+  fuzzRoutes.push("/api/gimbal"); fuzzRoutes.push("/api/zoom"); fuzzRoutes.push("/api/tracking"); fuzzRoutes.push("/api/record"); fuzzRoutes.push("/api/af")
+  fuzzRoutes.push("/api/image"); fuzzRoutes.push("/api/autoconnect"); fuzzRoutes.push("/api/sleep"); fuzzRoutes.push("/api/disconnect"); fuzzRoutes.push("/api/refocus")
+  for (_t in 0u64 until 100u64) {
+    val sVal = 1u64 + (prng.next() % 100000u64)
+    eng.setState(eng.link, eng.metrics.copy(shmWriteSeq = sVal))
+    var qEq = Bytes(); qEq.append(b"since="); strFmtU64(qEq, sVal)
+    var qNe = Bytes(); qNe.append(b"since="); strFmtU64(qNe, sVal +% 1u64)
+    val qEqS = String.fromUtf8(qEq) ?: "since=1"
+    val qNeS = String.fromUtf8(qNe) ?: "since=2"
+    assertTrue(err, eng.handleHttp(seq, rng, HttpRequest("GET", "/frame.nv12", qEqS, Bytes())).statusCode == 304u32, b"P10 304")
+    assertTrue(err, eng.handleHttp(seq, rng, HttpRequest("GET", "/frame.nv12", qNeS, Bytes())).statusCode == 200u32, b"P10 200")
+    var fz = Bytes()
+    for (_k in 0u64 until (prng.next() % 32u64)) { fz.push((prng.next() >> 56).truncU8()) }
+    val routeIdx = prng.next() % 10u64
+    val route = fuzzRoutes[routeIdx].share()
+    assertTrue(err, eng.handleHttp(seq, rng, HttpRequest("POST", route, "", fz)).statusCode == 200u32, b"P10 fuzz POST")
+    assertTrue(err, eng.handleHttp(seq, rng, HttpRequest("GET", "/api/status", "", Bytes())).statusCode == 200u32, b"P10 status")
+  }
+
+  // P11: /api/autoconnect, /api/station, /api/sleep, /api/disconnect state transitions
+  for (t in 0u64 until 100u64) {
+    val ac = (prng.next() & 1u64) == 1u64
+    val acBody = if (ac) { copyBytes(b"{\"enabled\":true}") } else { copyBytes(b"{\"enabled\":false}") }
+    val acR = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/autoconnect", "", acBody))
+    assertTrue(err, acR.statusCode == 200u32 && eng.metrics.autoWakeEnabled == ac, b"P11 autoconnect")
+    val sta = (prng.next() & 1u64) == 1u64
+    var stB = Bytes()
+    if (sta) { stB.append(b"{\"mode\":\"sta\",\"ip\":\"10.0.0."); strFmtU64(stB, 10u64 + (prng.next() % 200u64)); stB.append(b"\",\"connectNow\":false}") }
+    else { stB.append(b"{\"mode\":\"ap\"}") }
+    val stR = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/station", "", stB))
+    val stResp = eng.handleHttp(seq, rng, HttpRequest("GET", "/api/status", "", Bytes()))
+    val stBody = stResp.body.share()
+    val expMode = if (sta) { b"\"mode\":\"sta\"" } else { b"\"mode\":\"ap\"" }
+    assertTrue(err, stR.statusCode == 200u32 && findBytes(stR.body, expMode, 0u64) != 0xFFFFFFFFFFFFFFFFu64 && (sta == (eng.config.cameraIp != "192.168.42.1")), b"P11 station")
+    assertTrue(err, findBytes(stBody, if (ac) { b"\"autoConnect\":true" } else { b"\"autoConnect\":false" }, 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"P11 status autoConnect")
+    if (t < 2u64) {
+      val wcR = eng.handleHttp(seq, rng, HttpRequest("GET", "/api/wifi/current", "", Bytes()))
+      val expSta = if (sta) { b"\"stationMode\":true" } else { b"\"stationMode\":false" }
+      assertTrue(err, wcR.statusCode == 200u32 && findBytes(wcR.body, expSta, 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"P11 wifi/current")
+    }
+    val pPath = if ((prng.next() & 1u64) == 1u64) { "/api/sleep" } else { "/api/disconnect" }
+    val pR = eng.handleHttp(seq, rng, HttpRequest("POST", pPath, "", copyBytes(b"{}")))
+    assertTrue(err, pR.statusCode == 200u32 && !eng.metrics.autoWakeEnabled && eng.metrics.armedUntilMs == 0u64 && !eng.link.connected, b"P11 sleep/disc")
+  }
+
+  eng.shutdown(seq)
+}
+
 fun main(io: Io) {
   var err = io.err
   var out = io.out
@@ -75,12 +179,13 @@ fun main(io: Io) {
   val sleepResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/sleep", "", b"{}"))
   assertTrue(err, sleepResp.statusCode == 200u32 && !eng.metrics.autoWakeEnabled, b"/api/sleep did not pause autoWake")
   val stPower = eng.handleHttp(seq, rng, HttpRequest("GET", "/api/status", "", Bytes()))
-  assertTrue(err, findBytes(stPower.body, b"\"batteryCharging\":", 0u64) != 0xFFFFFFFFFFFFFFFFu64 && findBytes(stPower.body, b"\"remoteBatteryPct\":", 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"/api/status dual battery fields missing")
+  assertTrue(err, findBytes(stPower.body, b"\"batteryCharging\":", 0u64) != 0xFFFFFFFFFFFFFFFFu64 && findBytes(stPower.body, b"\"remoteBatteryPct\":", 0u64) != 0xFFFFFFFFFFFFFFFFu64 && findBytes(stPower.body, b"\"armedWaiting\":false", 0u64) != 0xFFFFFFFFFFFFFFFFu64, b"/api/status dual battery or armedWaiting fields missing")
 
   val discResp = eng.handleHttp(seq, rng, HttpRequest("POST", "/api/disconnect", "", b"{}"))
   assertTrue(err, discResp.statusCode == 200u32, b"/api/disconnect failed")
 
   eng.shutdown(seq)
   assertTrue(err, eng.metrics.shutdownRequested, b"shutdown flag not set")
+  testPropertiesDaemon(err, seq, rng)
   out.println(b"integration_tests: ok")
 }

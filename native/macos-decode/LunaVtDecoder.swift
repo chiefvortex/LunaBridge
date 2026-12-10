@@ -3,20 +3,22 @@ import VideoToolbox
 import CoreMedia
 import CoreVideo
 
-// Native macOS VideoToolbox H.265 Annex-B -> packed NV12 decoder.
-// Usage: luna-vt-decode [--framed] [--crop trim|letterbox|native] <width> <height>
+// Native macOS VideoToolbox H.265 Annex-B -> packed NV12 / direct LBR1 SHM decoder.
+// Usage: luna-vt-decode [--framed] [--crop trim|letterbox|native] [--shm name] <width> <height>
 
 private func splitAnnexBNals(_ data: Data) -> [Data] {
     let bytes = [UInt8](data)
     let count = bytes.count
     var starts: [(Int, Int)] = []
     var i = 0
-    while i + 3 < count {
-        if bytes[i] == 0 && bytes[i + 1] == 0 {
-            if bytes[i + 2] == 1 { starts.append((i, 3)); i += 3; continue }
-            if i + 4 <= count && bytes[i + 2] == 0 && bytes[i + 3] == 1 { starts.append((i, 4)); i += 4; continue }
+    while i + 3 <= count {
+        if i + 4 <= count && bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
+            starts.append((i, 4)); i += 4
+        } else if bytes[i] == 0 && bytes[i + 1] == 0 && bytes[i + 2] == 1 {
+            starts.append((i, 3)); i += 3
+        } else {
+            i += 1
         }
-        i += 1
     }
     if starts.isEmpty { return data.isEmpty ? [] : [data] }
     return (0..<starts.count).compactMap { idx in
@@ -26,21 +28,91 @@ private func splitAnnexBNals(_ data: Data) -> [Data] {
     }
 }
 
+private typealias ShmOpenFn = @convention(c) (UnsafePointer<CChar>, Int32, mode_t) -> Int32
+private let cShmOpen: ShmOpenFn? = {
+    guard let sym = dlsym(dlopen(nil, RTLD_NOW), "shm_open") else { return nil }
+    return unsafeBitCast(sym, to: ShmOpenFn.self)
+}()
+
+final class ShmRingWriter {
+    private let shmName: String
+    private let hdrRegion = 4096
+    private var base: UnsafeMutableRawPointer?
+    private var totalSize = 0
+    private var frameBytes = 0
+    private var slots = 0
+
+    init(name: String) {
+        self.shmName = name.hasPrefix("/") ? name : "/" + name
+        _ = ensureMapped()
+    }
+
+    deinit {
+        if let b = base { munmap(b, totalSize) }
+    }
+
+    private func ensureMapped() -> Bool {
+        if base != nil { return true }
+        guard let fn = cShmOpen else { return false }
+        let fd = shmName.withCString { fn($0, O_RDWR, 0) }
+        guard fd >= 0 else { return false }
+        defer { Darwin.close(fd) }
+        let hdrPtr = mmap(nil, hdrRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+        guard hdrPtr != MAP_FAILED, let hdr = hdrPtr else { return false }
+        let magic = hdr.load(fromByteOffset: 0, as: UInt32.self)
+        let fb = Int(hdr.load(fromByteOffset: 20, as: UInt32.self))
+        let sl = Int(hdr.load(fromByteOffset: 24, as: UInt32.self))
+        munmap(hdr, hdrRegion)
+        guard magic == 0x3142524C, fb > 0, sl > 0 else { return false }
+        let total = hdrRegion + fb * sl
+        let full = mmap(nil, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+        guard full != MAP_FAILED, let mapped = full else { return false }
+        base = mapped; totalSize = total; frameBytes = fb; slots = sl
+        return true
+    }
+
+    func write(_ pb: CVPixelBuffer, width w: Int, height h: Int) -> UInt64? {
+        let yBytes = w * h, uvH = h / 2
+        guard ensureMapped(), let b = base, frameBytes >= yBytes + w * uvH, slots > 0 else { return nil }
+        let curSeq = Int64(b.load(fromByteOffset: 32, as: Int64.self))
+        let nextSeq = max(curSeq + 1, 1)
+        let slot = Int((nextSeq - 1) % Int64(slots))
+        let dst = b.advanced(by: hdrRegion + slot * frameBytes)
+        if let yp = CVPixelBufferGetBaseAddressOfPlane(pb, 0) {
+            let ss = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+            for r in 0..<h { memcpy(dst.advanced(by: r * w), yp.advanced(by: r * ss), w) }
+        }
+        if let uvp = CVPixelBufferGetBaseAddressOfPlane(pb, 1) {
+            let ss = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+            for r in 0..<uvH { memcpy(dst.advanced(by: yBytes + r * w), uvp.advanced(by: r * ss), w) }
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+        b.storeBytes(of: nowMs, toByteOffset: 40, as: Int64.self)
+        b.storeBytes(of: nextSeq, toByteOffset: 48, as: Int64.self)
+        OSMemoryBarrier()
+        b.storeBytes(of: nextSeq, toByteOffset: 32, as: Int64.self)
+        return UInt64(nextSeq)
+    }
+}
+
 final class VtHevcDecoder {
     let targetWidth: Int
     let targetHeight: Int
     let cropMode: String
+    private let shmWriter: ShmRingWriter?
     private var vps: Data?, sps: Data?, pps: Data?
     private var formatDesc: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
     private var transferSession: VTPixelTransferSession?
     private var scaledBuffer: CVPixelBuffer?
     private var latestOutput: Data?
+    private var latestShmSeq: UInt64?
 
-    init(width: Int, height: Int, cropMode: String) {
+    init(width: Int, height: Int, cropMode: String, shmName: String? = nil) {
         self.targetWidth = width
         self.targetHeight = height
         self.cropMode = cropMode
+        self.shmWriter = (shmName?.isEmpty == false) ? ShmRingWriter(name: shmName!) : nil
         VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &transferSession)
         if let ts = transferSession {
             let mode = (cropMode == "letterbox") ? kVTScalingMode_Letterbox : kVTScalingMode_Trim
@@ -83,7 +155,12 @@ final class VtHevcDecoder {
     }
 
     private func ensureScaledBuffer() -> CVPixelBuffer? {
-        if let existing = scaledBuffer { return existing }
+        if let existing = scaledBuffer,
+           CVPixelBufferGetWidth(existing) == targetWidth,
+           CVPixelBufferGetHeight(existing) == targetHeight {
+            return existing
+        }
+        scaledBuffer = nil
         let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
         _ = CVPixelBufferCreate(kCFAllocatorDefault, targetWidth, targetHeight, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attrs as CFDictionary, &scaledBuffer)
         return scaledBuffer
@@ -92,7 +169,7 @@ final class VtHevcDecoder {
     private func capture(_ src: CVPixelBuffer) {
         let srcW = CVPixelBufferGetWidth(src), srcH = CVPixelBufferGetHeight(src)
         var useBuf = src
-        if cropMode != "native", (srcW != targetWidth || srcH != targetHeight),
+        if (srcW != targetWidth || srcH != targetHeight),
            let ts = transferSession, let dst = ensureScaledBuffer(),
            VTPixelTransferSessionTransferImage(ts, from: src, to: dst) == noErr {
             useBuf = dst
@@ -102,6 +179,11 @@ final class VtHevcDecoder {
         guard w == targetWidth, h == targetHeight else { return }
         CVPixelBufferLockBaseAddress(useBuf, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(useBuf, .readOnly) }
+
+        if let writer = shmWriter, let seq = writer.write(useBuf, width: w, height: h) {
+            latestShmSeq = seq
+            return
+        }
 
         let yBytes = w * h, uvH = h / 2
         var packed = Data(count: yBytes + w * uvH)
@@ -119,7 +201,9 @@ final class VtHevcDecoder {
         latestOutput = packed
     }
 
-    func decodeAccessUnit(_ annexB: Data) -> Data? {
+    enum DecodeResult { case none, shmSeq(UInt64), raw(Data) }
+
+    func decodeAccessUnitResult(_ annexB: Data) -> DecodeResult {
         var vclHvcc = Data()
         var paramsUpdated = false
         for nal in splitAnnexBNals(annexB) where !nal.isEmpty {
@@ -134,20 +218,20 @@ final class VtHevcDecoder {
             }
         }
         if paramsUpdated || session == nil { _ = rebuildSessionIfNeeded() }
-        guard let vt = session, let desc = formatDesc, !vclHvcc.isEmpty else { return nil }
+        guard let vt = session, let desc = formatDesc, !vclHvcc.isEmpty else { return .none }
 
         var blockBuf: CMBlockBuffer?
         let count = vclHvcc.count
         guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: count, blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0, dataLength: count, flags: 0, blockBufferOut: &blockBuf) == kCMBlockBufferNoErr,
               let validBlock = blockBuf,
-              vclHvcc.withUnsafeBytes({ CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: validBlock, offsetIntoDestination: 0, dataLength: count) }) == kCMBlockBufferNoErr else { return nil }
+              vclHvcc.withUnsafeBytes({ CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: validBlock, offsetIntoDestination: 0, dataLength: count) }) == kCMBlockBufferNoErr else { return .none }
 
         var sampleBuf: CMSampleBuffer?
         var sampleSize = count
         guard CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: validBlock, formatDescription: desc, sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil, sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuf) == noErr,
-              let sbuf = sampleBuf else { return nil }
+              let sbuf = sampleBuf else { return .none }
 
-        latestOutput = nil
+        latestOutput = nil; latestShmSeq = nil
         var infoFlags = VTDecodeInfoFlags()
         if VTDecompressionSessionDecodeFrame(vt, sampleBuffer: sbuf, flags: [], frameRefcon: nil, infoFlagsOut: &infoFlags) == kVTInvalidSessionErr {
             VTDecompressionSessionInvalidate(vt); session = nil; formatDesc = nil
@@ -159,7 +243,14 @@ final class VtHevcDecoder {
             }
         }
         if let cur = session { VTDecompressionSessionWaitForAsynchronousFrames(cur) }
-        return latestOutput
+        if let s = latestShmSeq { return .shmSeq(s) }
+        if let d = latestOutput { return .raw(d) }
+        return .none
+    }
+
+    func decodeAccessUnit(_ annexB: Data) -> Data? {
+        if case .raw(let d) = decodeAccessUnitResult(annexB) { return d }
+        return nil
     }
 }
 
@@ -189,23 +280,34 @@ private func writeU32BE(_ fd: Int32, _ val: UInt32) -> Bool {
     return withUnsafeBytes(of: &be) { writeExact(fd, Data($0)) }
 }
 
-var framed = false, cropMode = "trim", nums: [Int] = []
+private func writeU64BE(_ fd: Int32, _ val: UInt64) -> Bool {
+    var be = val.bigEndian
+    return withUnsafeBytes(of: &be) { writeExact(fd, Data($0)) }
+}
+
+var framed = false, cropMode = "trim", shmName = "", nums: [Int] = []
 var it = CommandLine.arguments.dropFirst().makeIterator()
 while let a = it.next() {
     if a == "--framed" { framed = true }
     else if a == "--crop", let m = it.next() { cropMode = m }
+    else if a == "--shm", let s = it.next() { shmName = s }
     else if let v = Int(a), v > 0 { nums.append(v) }
 }
-let decoder = VtHevcDecoder(width: nums.first ?? 1280, height: nums.count > 1 ? nums[1] : 720, cropMode: cropMode)
+let decoder = VtHevcDecoder(width: nums.first ?? 1280, height: nums.count > 1 ? nums[1] : 720, cropMode: cropMode, shmName: shmName)
 
 if framed {
     while let hdr = readExact(STDIN_FILENO, 4) {
         let auLen = hdr.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
         if auLen == 0 { if !writeU32BE(STDOUT_FILENO, 0) { break }; continue }
         guard let au = readExact(STDIN_FILENO, Int(auLen)) else { break }
-        if let nv12 = decoder.decodeAccessUnit(au) {
+        switch decoder.decodeAccessUnitResult(au) {
+        case .shmSeq(let seq):
+            if !writeU32BE(STDOUT_FILENO, 8) || !writeU64BE(STDOUT_FILENO, seq) { break }
+        case .raw(let nv12):
             if !writeU32BE(STDOUT_FILENO, UInt32(nv12.count)) || !writeExact(STDOUT_FILENO, nv12) { break }
-        } else if !writeU32BE(STDOUT_FILENO, 0) { break }
+        case .none:
+            if !writeU32BE(STDOUT_FILENO, 0) { break }
+        }
     }
 } else {
     var all = Data(), chunk = [UInt8](repeating: 0, count: 65536)

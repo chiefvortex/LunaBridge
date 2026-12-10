@@ -108,7 +108,6 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private let lock = NSLock()
     private let ringReader = RingReader(shmName: "LunaBridgeFrames")
     private let loopback = LoopbackFrameClient()
-    private var nv12Scratch = Data()
     private var standbyBuffer: CVPixelBuffer?
     private var pool: CVPixelBufferPool?
     private var poolW = 0, poolH = 0
@@ -158,7 +157,7 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
         if stop { timer?.cancel(); timer = nil; loopback.stop() }
     }
 
-    private func makePixelBuffer(width w: Int, height h: Int, stride s: Int, data: Data) -> CVPixelBuffer? {
+    private func makePixelBuffer(width w: Int, height h: Int, stride s: Int, src: UnsafeRawPointer, byteCount: Int) -> CVPixelBuffer? {
         if pool == nil || poolW != w || poolH != h {
             let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h, kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
             pool = nil
@@ -168,19 +167,13 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
         if let p = pool { CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, p, &pb) }
         guard let buf = pb else { return nil }
         CVPixelBufferLockBaseAddress(buf, [])
-        data.withUnsafeBytes { raw in
-            guard let src = raw.baseAddress else { return }
-            if let yDst = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
-                let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
-                let copyW = min(dStride, s)
-                for r in 0..<h { memcpy(yDst.advanced(by: r * dStride), src.advanced(by: r * s), copyW) }
-            }
-            if let uvDst = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
-                let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1), copyW = min(dStride, s), yB = s * h
-                for r in 0..<(h / 2) where yB + r * s + copyW <= data.count {
-                    memcpy(uvDst.advanced(by: r * dStride), src.advanced(by: yB + r * s), copyW)
-                }
-            }
+        if let yDst = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
+            let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0), copyW = min(dStride, s)
+            for r in 0..<h where r * s + copyW <= byteCount { memcpy(yDst.advanced(by: r * dStride), src.advanced(by: r * s), copyW) }
+        }
+        if let uvDst = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
+            let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1), copyW = min(dStride, s), yB = s * h
+            for r in 0..<(h / 2) where yB + r * s + copyW <= byteCount { memcpy(uvDst.advanced(by: r * dStride), src.advanced(by: yB + r * s), copyW) }
         }
         CVPixelBufferUnlockBaseAddress(buf, [])
         return buf
@@ -202,18 +195,25 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
 
     private func emitFrame() {
         var pb: CVPixelBuffer?
-        if let meta = ringReader.readPacedNV12(into: &nv12Scratch) {
+        _ = ringReader.readPacedPointer { meta, ptr in
             let seq = UInt64(bitPattern: meta.writeSeq)
-            if seq != 0 && seq == cachedSeq, let ex = cachedPB { pb = ex }
-            else if let built = makePixelBuffer(width: meta.width, height: meta.height, stride: meta.stride, data: nv12Scratch) {
-                cachedSeq = seq; cachedPB = built; pb = built
+            if seq != 0 && seq == self.cachedSeq, let ex = self.cachedPB { pb = ex }
+            else if let built = self.makePixelBuffer(width: meta.width, height: meta.height, stride: meta.stride, src: ptr, byteCount: meta.frameBytes) {
+                self.cachedSeq = seq; self.cachedPB = built; pb = built
             }
-        } else if let f = loopback.current() {
+        }
+        if pb == nil, let f = loopback.current() {
             if f.seq != 0 && f.seq == cachedSeq, let ex = cachedPB { pb = ex }
-            else if let built = makePixelBuffer(width: f.width, height: f.height, stride: f.width, data: f.nv12) {
-                cachedSeq = f.seq; cachedPB = built; pb = built
+            else {
+                f.nv12.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    if let built = makePixelBuffer(width: f.width, height: f.height, stride: f.width, src: base, byteCount: raw.count) {
+                        cachedSeq = f.seq; cachedPB = built; pb = built
+                    }
+                }
             }
-        } else {
+        }
+        if pb == nil {
             pb = cachedPB ?? standby()
         }
         guard let buf = pb else { return }

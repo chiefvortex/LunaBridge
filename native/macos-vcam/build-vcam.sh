@@ -14,7 +14,7 @@ if ! command -v xcodebuild >/dev/null 2>&1 || ! xcodebuild -version >/dev/null 2
 fi
 
 NEED_BUILD=0
-for bin in lunabridge-daemon luna-vt-decode luna-ble-macos; do
+for bin in lunabridge-daemon luna-vt-decode luna-ble-macos luna-wifi-macos; do
   if [ ! -x "${REPO_ROOT}/build/${bin}" ]; then
     NEED_BUILD=1
   fi
@@ -25,7 +25,7 @@ if [ "${NEED_BUILD}" -eq 1 ]; then
     exit 1
   fi
   echo "[lunabridge] Building helper binaries..."
-  make -C "${REPO_ROOT}" build vt-macos ble-macos
+  make -C "${REPO_ROOT}" build vt-macos ble-macos wifi-macos
 fi
 
 SIGN_HASH="${SIGN_IDENTITY:-}"
@@ -96,7 +96,7 @@ fi
 bundle_helpers() {
   local app_path="$1"
   mkdir -p "${app_path}/Contents/Helpers"
-  for bin in lunabridge-daemon luna-vt-decode luna-ble-macos; do
+  for bin in lunabridge-daemon luna-vt-decode luna-ble-macos luna-wifi-macos; do
     if [ ! -x "${REPO_ROOT}/build/${bin}" ]; then
       echo "[lunabridge] Error: missing required helper binary ${REPO_ROOT}/build/${bin}" >&2
       exit 1

@@ -2,112 +2,12 @@ package luna.proto
 
 import std.math.*
 
-// Video math: LBR1 4096-byte shared-memory FrameRing geometry, ImageTransform (180 flip / mirror),
-// ParkedFrameDetector (standby luma/chroma spread), VideoPipelineOptions, and ReplayBuffer.
+// Video math: LBR1 4096-byte shared-memory FrameRing, ParkedFrameDetector, and ReplayBuffer.
 
-const RING_MAGIC: U32 = 0x3142524Cu32 // 'LBR1'
-const RING_VERSION: U32 = 2u32
 const RING_HEADER_REGION: U64 = 4096u64
 const RING_DEFAULT_SLOTS: U32 = 16u32
 
 fun nv12FrameBytes(stride: U64, height: U64): U64 = stride *% height *% 3u64 / 2u64
-
-fun ringTotalBytes(frameBytes: U64, slots: U64): U64 =
-  RING_HEADER_REGION +% frameBytes *% slots
-
-// ImageTransform: 180° flip + optional horizontal mirror.
-data ImageTransform(val flip180: Bool, val mirror: Bool)
-
-fun ImageTransform.filterDesc(&this): String {
-  if (this.flip180 && this.mirror) { return "vflip" }
-  if (this.flip180) { return "hflip,vflip" }
-  if (this.mirror) { return "hflip" }
-  ""
-}
-
-fun ImageTransform.describe(&this): String {
-  if (this.flip180 && this.mirror) { return "flip180+mirror" }
-  if (this.flip180) { return "flip180" }
-  if (this.mirror) { return "mirror" }
-  "off"
-}
-
-fun ImageTransform.yawSign(&this): I32 = if (this.flip180 || this.mirror) { -1i32 } else { 1i32 }
-fun ImageTransform.pitchSign(&this): I32 = if (this.flip180) { -1i32 } else { 1i32 }
-
-fun ImageTransform.mapOperatorPoint(&this, x: F64, y: F64): CompPoint {
-  val mx = if (this.flip180 != this.mirror) { 1.0 - x } else { x }
-  val my = if (this.flip180) { 1.0 - y } else { y }
-  CompPoint(mx, my)
-}
-
-// VideoPipelineOptions: ffmpeg decoder & quality profile filtergraph builder.
-enum UpscaleBackend { UpscaleOff, UpscaleCpu, UpscaleCuda, UpscaleVulkan }
-enum HwDecodeBackend { HwOff, HwVideoToolbox, HwVaapi, HwCuda }
-enum SharpenMode { SharpenOff, SharpenCas, SharpenUnsharp }
-enum DenoiseMode { DenoiseOff, DenoiseHqdn3d }
-
-data VideoPipelineOptions(
-  val upscale: UpscaleBackend,
-  val upscaleAlgo: String,
-  val hwDecode: HwDecodeBackend,
-  val sharpen: SharpenMode,
-  val sharpenStrength: F64,
-  val denoise: DenoiseMode,
-  val flip180: Bool,
-  val mirror: Bool,
-  val targetWidth: U32,
-  val targetHeight: U32
-)
-
-fun videoPipelineDefault(): VideoPipelineOptions =
-  VideoPipelineOptions(
-    UpscaleBackend.UpscaleOff, "lanczos", HwDecodeBackend.HwOff,
-    SharpenMode.SharpenOff, 0.4, DenoiseMode.DenoiseOff,
-    false, false, 1280u32, 720u32
-  )
-
-fun VideoPipelineOptions.buildVfChain(&this): String {
-  var b = Bytes()
-  b.append(b"scale=")
-  strFmtU64(b, this.targetWidth.toU64())
-  b.append(b":")
-  strFmtU64(b, this.targetHeight.toU64())
-  when (this.upscale) {
-    UpscaleBackend.UpscaleCpu -> {
-      b.append(b":flags=")
-      b.append(if (this.upscaleAlgo.utf8.len > 0u64) { this.upscaleAlgo.utf8 } else { b"lanczos" })
-    }
-    UpscaleBackend.UpscaleOff -> { b.append(b":flags=bilinear") }
-    UpscaleBackend.UpscaleCuda -> { b.append(b":flags=lanczos") }
-    UpscaleBackend.UpscaleVulkan -> { b.append(b":flags=lanczos") }
-  }
-  b.append(b",format=nv12")
-  val tf = ImageTransform(this.flip180, this.mirror)
-  val geom = tf.filterDesc()
-  if (geom.utf8.len > 0u64) {
-    b.append(b",")
-    b.append(geom.utf8)
-  }
-  when (this.sharpen) {
-    SharpenMode.SharpenCas -> {
-      b.append(b",cas=strength=")
-      val fs = this.sharpenStrength.toFixed(2u32)
-      b.append(fs.utf8)
-    }
-    SharpenMode.SharpenUnsharp -> {
-      b.append(b",unsharp=5:5:")
-      val fs = this.sharpenStrength.toFixed(2u32)
-      b.append(fs.utf8)
-    }
-    SharpenMode.SharpenOff -> {}
-  }
-  when (this.denoise) {
-    DenoiseMode.DenoiseHqdn3d -> { b.append(b",hqdn3d") }
-    DenoiseMode.DenoiseOff -> {}
-  }
-  String.fromUtf8(b) ?: "scale=1280:720,format=nv12"
-}
 
 // ParkedFrameDetector: watches NV12 luma spread & chroma deviation to detect standby gimbal (~50 flat frames).
 data ParkedFrameDetector(
@@ -190,12 +90,13 @@ data ReplayBuffer(
   val windowMs: U64,
   val maxBytes: U64,
   val entries: Buf<ReplayEntry>,
+  val head: U64,
   val totalBytes: U64,
   val addedCount: U64
 )
 
 fun replayBufferNew(windowSeconds: U64, maxMegabytes: U64): ReplayBuffer =
-  ReplayBuffer(windowSeconds *% 1000u64, maxMegabytes *% 1024u64 *% 1024u64, Buf<ReplayEntry>(), 0u64, 0u64)
+  ReplayBuffer(windowSeconds *% 1000u64, maxMegabytes *% 1024u64 *% 1024u64, Buf<ReplayEntry>(), 0u64, 0u64, 0u64)
 
 fun ReplayBuffer.add(&mut this, accessUnit: &Bytes, timestampMs: U64) {
   if (accessUnit.len == 0u64 || this.windowMs == 0u64) { return }
@@ -204,19 +105,24 @@ fun ReplayBuffer.add(&mut this, accessUnit: &Bytes, timestampMs: U64) {
   val key = isRandomAccessPoint(copy)
   var list = this.entries.share()
   list.push(ReplayEntry(copy, timestampMs, key))
+  var head = this.head
   var total = this.totalBytes +% accessUnit.len
-  while (list.len > 1u64) decreases (list.len) {
-    val oldestTs = list[0u64].timestampMs
+  while (list.len > head + 1u64) decreases (list.len - head) {
+    val oldestTs = list[head].timestampMs
     val newestTs = list[list.len - 1u64].timestampMs
     val tooLong = newestTs >= oldestTs && (newestTs - oldestTs) > this.windowMs
     val tooBig = total > this.maxBytes
     if (!tooLong && !tooBig) { break }
-    total = total -% list[0u64].au.len
-    var nextList = Buf<ReplayEntry>()
-    for (i in 1u64 until list.len) { nextList.push(list[i].share()) }
-    list = nextList
+    total = total -% list[head].au.len
+    head = head +% 1u64
   }
-  this = this.copy(entries = list, totalBytes = total, addedCount = this.addedCount +% 1u64)
+  if (head >= 32u64) {
+    var nextList = Buf<ReplayEntry>()
+    for (i in head until list.len) { nextList.push(list[i].share()) }
+    list = nextList
+    head = 0u64
+  }
+  this = this.copy(entries = list, head = head, totalBytes = total, addedCount = this.addedCount +% 1u64)
 }
 
 data ReplayClip(
@@ -228,15 +134,15 @@ data ReplayClip(
 )
 
 fun ReplayBuffer.takeClip(&this, seconds: U64): ReplayClip {
-  if (this.entries.len == 0u64) { return ReplayClip(Bytes(), 0u64, 0u64, 0u64, false) }
+  if (this.entries.len <= this.head) { return ReplayClip(Bytes(), 0u64, 0u64, 0u64, false) }
   val wantedMs = if (seconds == 0u64) { this.windowMs } else { seconds *% 1000u64 }
   val newest = this.entries[this.entries.len - 1u64].timestampMs
   val fromMs = if (wantedMs >= newest || wantedMs >= this.windowMs) { 0u64 } else { newest - wantedMs }
 
-  var startIdx = 0u64
+  var startIdx = this.head
   var foundKey = false
   var foundWindowKey = false
-  for (i in 0u64 until this.entries.len) {
+  for (i in this.head until this.entries.len) {
     if (this.entries[i].isKey) {
       if (!foundKey) { startIdx = i; foundKey = true }
       if (!foundWindowKey && this.entries[i].timestampMs >= fromMs) {
@@ -245,7 +151,7 @@ fun ReplayBuffer.takeClip(&this, seconds: U64): ReplayClip {
       }
     }
   }
-  if (!foundKey) { startIdx = 0u64 }
+  if (!foundKey) { startIdx = this.head }
   var stream = Bytes()
   for (i in startIdx until this.entries.len) {
     stream.append(this.entries[i].au)

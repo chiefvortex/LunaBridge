@@ -15,46 +15,43 @@ final class MjpegStreamServer: @unchecked Sendable {
     private var streamClients: [ObjectIdentifier: NWConnection] = [:]
     private var ciContext: CIContext?
     private var pool: CVPixelBufferPool?
-    private var poolW = 0
-    private var poolH = 0
+    private var poolW = 0, poolH = 0
     private var isEncoding = false
+    private let snapshotReader = RingReader(shmName: "LunaBridgeFrames")
+    private var snapshotBuf = Data()
+    private let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
     private var latestFrame: (data: Data, width: Int, height: Int, stride: Int, mirror: Bool)?
     private var latestJpeg: (data: Data, at: CFTimeInterval)?
 
-    var hasStreamClients: Bool {
+    private func synced<T>(_ body: () -> T) -> T {
         lock.lock(); defer { lock.unlock() }
-        return !streamClients.isEmpty
+        return body()
     }
 
-    func startIfNeeded() {
-        lock.lock()
-        let already = listener != nil
-        lock.unlock()
-        guard !already else { return }
+    var hasStreamClients: Bool { synced { !streamClients.isEmpty } }
 
+    func startIfNeeded() {
+        guard synced({ listener == nil }) else { return }
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: port)
         guard let l = try? NWListener(using: params) else { return }
-        l.newConnectionHandler = { [weak self] conn in
-            self?.handleConnection(conn)
-        }
-        lock.lock(); listener = l; lock.unlock()
+        l.newConnectionHandler = { [weak self] conn in self?.handleConnection(conn) }
+        synced { listener = l }
         l.start(queue: queue)
     }
 
     func publishNV12(_ nv12: Data, width: Int, height: Int, stride: Int, mirror: Bool, device: MTLDevice?) {
         guard width > 0, height > 0, stride >= width, nv12.count >= stride * height * 3 / 2 else { return }
-        lock.lock()
-        latestFrame = (nv12, width, height, stride, mirror)
-        let active = !streamClients.isEmpty
-        let busy = isEncoding
-        if active && !busy { isEncoding = true }
-        lock.unlock()
-
-        guard active && !busy else { return }
+        let shouldEncode = synced { () -> Bool in
+            latestFrame = (nv12, width, height, stride, mirror)
+            guard !streamClients.isEmpty && !isEncoding else { return false }
+            isEncoding = true
+            return true
+        }
+        guard shouldEncode else { return }
         queue.async { [weak self] in
             guard let self else { return }
-            defer { self.lock.lock(); self.isEncoding = false; self.lock.unlock() }
+            defer { self.synced { self.isEncoding = false } }
             guard let jpeg = self.encodeJpeg(nv12, width: width, height: height, stride: stride, mirror: mirror, device: device) else { return }
             self.broadcast(jpeg)
         }
@@ -63,9 +60,7 @@ final class MjpegStreamServer: @unchecked Sendable {
     private func handleConnection(_ conn: NWConnection) {
         conn.start(queue: queue)
         conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, _, err in
-            guard let self, err == nil, let data, let req = String(data: data, encoding: .utf8) else {
-                conn.cancel(); return
-            }
+            guard let self, err == nil, let data, let req = String(data: data, encoding: .utf8) else { conn.cancel(); return }
             let firstLine = req.split(separator: "\r\n", maxSplits: 1).first.map(String.init) ?? ""
             if firstLine.contains("GET /stream.mjpg") {
                 let hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=lunabridgeframe\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
@@ -76,93 +71,65 @@ final class MjpegStreamServer: @unchecked Sendable {
                         if case .failed = st { self?.removeClient(id) }
                         else if case .cancelled = st { self?.removeClient(id) }
                     }
-                    self.lock.lock()
-                    self.streamClients[id] = conn
-                    let snap = self.latestJpeg?.data
-                    self.lock.unlock()
+                    let snap = self.synced { self.streamClients[id] = conn; return self.latestJpeg?.data }
                     if let snap { self.sendFrame(snap, to: conn, id: id) }
                 })
             } else if firstLine.contains("GET /snapshot.jpg") {
                 self.serveSnapshot(on: conn)
             } else {
-                let nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                conn.send(content: Data(nf.utf8), completion: .contentProcessed { _ in conn.cancel() })
+                self.sendAndClose(conn, header: "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             }
         }
     }
 
-    private func serveSnapshot(on conn: NWConnection) {
-        lock.lock()
-        let cached = latestJpeg
-        let frame = latestFrame
-        lock.unlock()
+    private func sendAndClose(_ conn: NWConnection, header: String, body: Data? = nil) {
+        var pkt = Data(header.utf8)
+        if let body { pkt.append(body) }
+        conn.send(content: pkt, completion: .contentProcessed { _ in conn.cancel() })
+    }
 
+    private func serveSnapshot(on conn: NWConnection) {
+        let (cached, frame) = synced { (latestJpeg, latestFrame) }
         let jpeg: Data?
         if let cached, CFAbsoluteTimeGetCurrent() - cached.at < 0.15 {
             jpeg = cached.data
         } else if let f = frame {
             jpeg = encodeJpeg(f.data, width: f.width, height: f.height, stride: f.stride, mirror: f.mirror, device: nil)
+        } else if let meta = snapshotReader.readLatestNV12(into: &snapshotBuf) {
+            jpeg = encodeJpeg(snapshotBuf, width: meta.width, height: meta.height, stride: meta.stride, mirror: false, device: nil)
         } else {
             jpeg = nil
         }
-
         if let jpeg {
-            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpeg.count)\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
-            var pkt = Data(hdr.utf8)
-            pkt.append(jpeg)
-            conn.send(content: pkt, completion: .contentProcessed { _ in conn.cancel() })
+            sendAndClose(conn, header: "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpeg.count)\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n", body: jpeg)
         } else {
-            let unavail = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            conn.send(content: Data(unavail.utf8), completion: .contentProcessed { _ in conn.cancel() })
+            sendAndClose(conn, header: "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         }
     }
 
-    private func removeClient(_ id: ObjectIdentifier) {
-        lock.lock()
-        let conn = streamClients.removeValue(forKey: id)
-        lock.unlock()
-        conn?.cancel()
-    }
+    private func removeClient(_ id: ObjectIdentifier) { synced { streamClients.removeValue(forKey: id) }?.cancel() }
 
     private func broadcast(_ jpeg: Data) {
-        lock.lock()
-        latestJpeg = (jpeg, CFAbsoluteTimeGetCurrent())
-        let targets = streamClients
-        lock.unlock()
-        for (id, conn) in targets {
-            sendFrame(jpeg, to: conn, id: id)
-        }
+        let targets = synced { latestJpeg = (jpeg, CFAbsoluteTimeGetCurrent()); return streamClients }
+        for (id, conn) in targets { sendFrame(jpeg, to: conn, id: id) }
     }
 
     private func sendFrame(_ jpeg: Data, to conn: NWConnection, id: ObjectIdentifier) {
-        let partHdr = "--lunabridgeframe\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpeg.count)\r\n\r\n"
-        var pkt = Data(partHdr.utf8)
-        pkt.append(jpeg)
-        pkt.append(Data("\r\n".utf8))
-        conn.send(content: pkt, completion: .contentProcessed { [weak self] err in
-            if err != nil { self?.removeClient(id) }
-        })
+        var pkt = Data("--lunabridgeframe\r\nContent-Type: image/jpeg\r\nContent-Length: \(jpeg.count)\r\n\r\n".utf8)
+        pkt.append(jpeg); pkt.append(Data("\r\n".utf8))
+        conn.send(content: pkt, completion: .contentProcessed { [weak self] err in if err != nil { self?.removeClient(id) } })
     }
 
     private func encodeJpeg(_ nv12: Data, width w: Int, height h: Int, stride s: Int, mirror: Bool, device: MTLDevice?) -> Data? {
-        if ciContext == nil {
-            if let dev = device ?? MTLCreateSystemDefaultDevice() {
-                ciContext = CIContext(mtlDevice: dev)
-            } else {
-                ciContext = CIContext()
-            }
-        }
+        if ciContext == nil { ciContext = (device ?? MTLCreateSystemDefaultDevice()).map { CIContext(mtlDevice: $0) } ?? CIContext() }
         if pool == nil || poolW != w || poolH != h {
             let attrs: [String: Any] = [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                kCVPixelBufferWidthKey as String: w,
-                kCVPixelBufferHeightKey as String: h,
+                kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [:]
             ]
             pool = nil
-            if CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool) == kCVReturnSuccess {
-                poolW = w; poolH = h
-            }
+            if CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool) == kCVReturnSuccess { poolW = w; poolH = h }
         }
         var pb: CVPixelBuffer?
         if let p = pool { CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, p, &pb) }
@@ -171,25 +138,19 @@ final class MjpegStreamServer: @unchecked Sendable {
         nv12.withUnsafeBytes { raw in
             guard let src = raw.baseAddress else { return }
             if let yDst = CVPixelBufferGetBaseAddressOfPlane(buf, 0) {
-                let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0)
-                let copyW = min(dStride, s)
+                let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0), copyW = min(dStride, s)
                 for r in 0..<h { memcpy(yDst.advanced(by: r * dStride), src.advanced(by: r * s), copyW) }
             }
             if let uvDst = CVPixelBufferGetBaseAddressOfPlane(buf, 1) {
-                let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1)
-                let copyW = min(dStride, s), yB = s * h
+                let dStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1), copyW = min(dStride, s), yB = s * h
                 for r in 0..<(h / 2) where yB + r * s + copyW <= nv12.count {
                     memcpy(uvDst.advanced(by: r * dStride), src.advanced(by: yB + r * s), copyW)
                 }
             }
         }
         CVPixelBufferUnlockBaseAddress(buf, [])
-
         var img = CIImage(cvPixelBuffer: buf)
-        if mirror {
-            img = img.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -CGFloat(w), y: 0))
-        }
-        let cs = CGColorSpaceCreateDeviceRGB()
-        return ciContext?.jpegRepresentation(of: img, colorSpace: cs, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.86])
+        if mirror { img = img.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -CGFloat(w), y: 0)) }
+        return ciContext?.jpegRepresentation(of: img, colorSpace: rgbColorSpace, options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.86])
     }
 }

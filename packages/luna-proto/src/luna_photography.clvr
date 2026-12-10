@@ -65,45 +65,6 @@ fun getZoomBody(functionMode: U64): Bytes {
   out
 }
 
-// Parse SetPhotographyOptionsResp {1: repeated/packed option_type}
-fun parseAcceptedOptionTypes(payload: &Bytes): Buf<U32> {
-  var types = Buf<U32>()
-  var pos = 0u64
-  while (pos < payload.len) decreases (payload.len - pos) {
-    val tr = protoReadTag(payload, pos)
-    if (!tr.ok) { return types }
-    pos = tr.next
-    if (tr.wire == WIRE_VARINT) {
-      val vr = protoReadVarint(payload, pos)
-      if (!vr.ok) { return types }
-      if (tr.field == 1u32) { types.push(vr.value.truncU32()) }
-      pos = vr.next
-    } else if (tr.wire == WIRE_BYTES) {
-      val lr = protoReadVarint(payload, pos)
-      if (!lr.ok) { return types }
-      pos = lr.next
-      if (pos > payload.len || payload.len - pos < lr.value) { return types }
-      if (tr.field == 1u32) {
-        val end = pos + lr.value
-        var p = pos
-        while (p < end) decreases (end - p) {
-          val vr = protoReadVarint(payload, p)
-          if (!vr.ok || vr.next <= p) { p = end } else {
-            types.push(vr.value.truncU32())
-            p = vr.next
-          }
-        }
-      }
-      pos = pos + lr.value
-    } else {
-      val nx = protoSkipValue(payload, pos, tr.wire) ?: return types
-      if (nx <= pos) { return types }
-      pos = nx
-    }
-  }
-  types
-}
-
 data ZoomScaleRead(val ok: Bool, val zoom: F64)
 
 // Tolerates both bare PhotographyOptions {53: zoom} and wrapped {2: {53: zoom}}.

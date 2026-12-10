@@ -1,7 +1,17 @@
-{ "version": 1, "lean": "4.34.0", "source": "packages/luna-proto/proofs/proto_laws.clvr", "source_sha256": "sha256:8cbff516583a18c58e0c432dcd033247a4a834b94aa705e78e337cb5ea391313",
+{ "version": 1, "lean": "4.34.0", "source": "packages/luna-proto/proofs/proto_laws.clvr", "source_sha256": "sha256:f85a1d93f705acdef3ecadf9518a0b5cd52ffc867fa8af5f8377d0042c4fecb4",
   "laws": [
-    { "name": "ucd2_total_length_exact_and_no_overflow", "kind": "law", "key": "sha256:6edbdeccd61f5b31671c1741a0840511cb79c7d5331ba0bd8c80100e3e7534a9", "status": "proven (clever kernel)", "message": "bv" },
-    { "name": "proto_tag_roundtrip_bv", "kind": "law", "key": "sha256:46ef828275c35589f7035e43d17c592fa0518b0a2f2576e24287594b0c1cf53d", "status": "proven (clever kernel)", "message": "bv" },
-    { "name": "zigzag32_bijection_bv", "kind": "law", "key": "sha256:0a519e17a814bb53091c09ed8c6455b1829bbf503fad2a00cd4d753ced0580de", "status": "proven (clever kernel)", "message": "bv" },
-    { "name": "frame_ring_geometry_overflow_free", "kind": "law", "key": "sha256:5b6288fb97db740d44e4e16ca49e26d13ce00d6b3f20666bf7d111bb1bbe3e70", "status": "proven (clever kernel)", "message": "bv" },
-    { "name": "stick_clamp_bounded", "kind": "law", "key": "sha256:12ed41b64ac0909c87c4e4bfdb829463211073a12d1492877fe448cc70773cac", "status": "proven (clever kernel)", "message": "bv" } ] }
+    { "name": "ucd2_total_length_exact_and_no_overflow", "kind": "law", "key": "sha256:33642384a7007ea0923bc6443cbbe5cd628594b3183f7ec9be60040d9f3a3b75", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "proto_tag_roundtrip_bv", "kind": "law", "key": "sha256:2bc051b7de7efa9f79990704547121b26c700dfcb4331249df1cc754030f604f", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "zigzag32_bijection_bv", "kind": "law", "key": "sha256:cf3e3ce23e890958efadd18895751fb8105ee27cb71634fd88f921bafe57c61b", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "frame_ring_geometry_overflow_free", "kind": "law", "key": "sha256:73887cf7fc2a3a6f531feec7794d74e33f659b22448b2a80f7e07b7cc0e8f72d", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "stick_clamp_bounded", "kind": "law", "key": "sha256:70287a659bb55471011599032fbb63e6fedbc66f9fc257f755778219af265fb2", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "counterexample_naive_msgid_collides_with_zero_sentinel", "kind": "law", "key": "sha256:53fe9db48218b0a8886ee30a165f36322b6a0a2753d219da059d729064a623f8", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "next_valid_msgid_in_range_and_nonzero_bv", "kind": "law", "key": "sha256:c4fa11fb658e9a673f2460ad3def960715f0facfa3326020a6ae2486a971749f", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "luna_message_header_roundtrip_bv", "kind": "law", "key": "sha256:4da4c148ba5084ac201a2faad29b785f010bce323dbe06b893ad96a78b00763b", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "counterexample_annexb_3byte_before_4byte_misclassifies", "kind": "law", "key": "sha256:8beeb7ef46b3936960a19f9e5274582c07fd1f87c4ea42233cac232b9a4be2c9", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "ble_enc_packet_length_exact_bv", "kind": "law", "key": "sha256:150e6cd142208a24ce093e5f64485620de232c03bc4cd120be2617bffa7cb1ba", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "ble_nonce_counter_injective_bv", "kind": "law", "key": "sha256:a3075b625a8cef38b074bc257ace89e624e2b3d0e724b4f26024b65574170c9c", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "nv12_plane_split_exact_for_even_dims_bv", "kind": "law", "key": "sha256:fa30185779e7950fb3978c8af4a1f1a82a56e3123e751eb9b2ae640c485a7219", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "counterexample_odd_height_nv12_truncates_chroma", "kind": "law", "key": "sha256:b6f1200f7cbb4ccdb313f1ece6edb6e7616663a96819afe5a6db8020d88ac14a", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "ring_seqlock_paced_window_disjoint_from_writer_bv", "kind": "law", "key": "sha256:6751595648dfded6f20b8c587865d16aac3f27c05bb176e1c6383f57f9c3f060", "status": "proven (clever kernel)", "message": "bv" },
+    { "name": "stage_split_layout_eliminates_left_pillarbox_bv", "kind": "law", "key": "sha256:88037f6cac5924092f4eb2aca2ef155640a0458be116aeca1313fef5e930e0cb", "status": "proven (clever kernel)", "message": "bv" } ] }

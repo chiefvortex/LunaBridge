@@ -1,25 +1,6 @@
 package luna.crypto
 
-// HMAC-SHA256 (RFC 2104), HKDF-Extract and HKDF-Expand (RFC 5869), and TLS 1.3's
-// HKDF-Expand-Label and Derive-Secret (RFC 8446 §7.1). Every key and every output is
-// `Secret<..>`; labels, contexts (transcript hashes) and lengths are public.
-
-const HASH_LEN: U64 = 32u64
-
-// The labels of the key schedule (RFC 8446 §7.1, §7.2, §7.3), without "tls13 ".
-const L_DERIVED: Array<U8, 7> = [100u8, 101u8, 114u8, 105u8, 118u8, 101u8, 100u8]   // "derived"
-const L_C_HS: Array<U8, 12> = [99u8, 32u8, 104u8, 115u8, 32u8, 116u8, 114u8, 97u8, 102u8, 102u8, 105u8, 99u8]   // "c hs traffic"
-const L_S_HS: Array<U8, 12> = [115u8, 32u8, 104u8, 115u8, 32u8, 116u8, 114u8, 97u8, 102u8, 102u8, 105u8, 99u8]   // "s hs traffic"
-const L_C_AP: Array<U8, 12> = [99u8, 32u8, 97u8, 112u8, 32u8, 116u8, 114u8, 97u8, 102u8, 102u8, 105u8, 99u8]   // "c ap traffic"
-const L_S_AP: Array<U8, 12> = [115u8, 32u8, 97u8, 112u8, 32u8, 116u8, 114u8, 97u8, 102u8, 102u8, 105u8, 99u8]   // "s ap traffic"
-const L_KEY: Array<U8, 3> = [107u8, 101u8, 121u8]   // "key"
-const L_IV: Array<U8, 2> = [105u8, 118u8]   // "iv"
-const L_FINISHED: Array<U8, 8> = [102u8, 105u8, 110u8, 105u8, 115u8, 104u8, 101u8, 100u8]   // "finished"
-const L_TRAFFIC_UPD: Array<U8, 11> = [116u8, 114u8, 97u8, 102u8, 102u8, 105u8, 99u8, 32u8, 117u8, 112u8, 100u8]   // "traffic upd"
-private const TLS13_PREFIX: Array<U8, 6> = [116u8, 108u8, 115u8, 49u8, 51u8, 32u8]   // "tls13 "
-
-// An HMAC key with its two pads absorbed (the SHA-256 states after K ^ ipad and K ^ opad):
-// each message then costs two compressions plus its own blocks, not four.
+// HMAC-SHA256 (RFC 2104) over `Secret<..>` keys and inputs.
 data HmacKey(val inner: Array<Secret<U32>, 8>, val outer: Array<Secret<U32>, 8>)
 
 // RFC 2104: a key longer than the block (64 bytes) is hashed first; TLS keys are 32 bytes.
@@ -57,80 +38,3 @@ fun hmac(out: &mut Array<Secret<U8>, 32>, key: &Slice<Secret<U8>>, msg: &Slice<S
   val k = hmacKey(key)
   hmacWith(out, k, msg)
 }
-
-// HKDF-Extract(salt, IKM) = HMAC(salt, IKM)
-fun hkdfExtract(prk: &mut Array<Secret<U8>, 32>, salt: &Slice<Secret<U8>>, ikm: &Slice<Secret<U8>>) {
-  hmac(prk, salt, ikm)
-}
-
-// The most info bytes hkdfExpand takes (RFC 5869's test vectors have 80; HkdfLabel at
-// most 2 + 1 + 255 + 1 + 255)
-const INFO_MAX: U64 = 514u64
-
-// HKDF-Expand(PRK, info, L) into out (L = out.len, at most 255 * 32): T(i) = HMAC(PRK,
-// T(i-1) || info || i). Returns false (out untouched) when info or L is too long.
-fun hkdfExpand(out: &mut Slice<Secret<U8>>, prk: &Slice<Secret<U8>>, info: &Slice<Secret<U8>>): Bool {
-  if (info.len > INFO_MAX || out.len > 255u64 * HASH_LEN) { return false }
-  val k = hmacKey(prk)
-  hkdfExpandWith(out, k, info)
-}
-
-// HKDF-Expand with the PRK's HMAC key already made (one secret, several expansions: the
-// key and the IV of a traffic secret, the secrets derived from one)
-fun hkdfExpandWith(out: &mut Slice<Secret<U8>>, k: &HmacKey, info: &Slice<Secret<U8>>): Bool {
-  if (info.len > INFO_MAX || out.len > 255u64 * HASH_LEN) { return false }
-  // msg = T(i-1) || info || i; T(0) is empty
-  var msg: Array<Secret<U8>, 547> = [0; 547]
-  var t: Array<Secret<U8>, 32> = [0; 32]
-  var done = 0u64
-  var i = 1u64
-  while (done < out.len && i <= 255u64) decreases (256u64 - i) {
-    val off = if (i == 1u64) { 0u64 } else { HASH_LEN }
-    for (j in 0u64 until 32u64) { msg[j] = t[j] }
-    for (j in 0u64 until info.len) { if (off + j < 547u64) { msg[off + j] = info[j] } }
-    val n = off + info.len
-    if (n < 547u64) { msg[n] = i.truncU8() }
-    hmacWith(t, k, msg.sub(0u64, if (n < 547u64) { n + 1u64 } else { 547u64 }))
-    for (j in 0u64 until 32u64) {
-      if (done < out.len) {
-        out[done] = t[j]
-        done = done + 1u64
-      }
-    }
-    i = i + 1u64
-  }
-  true
-}
-
-// HKDF-Expand-Label(secret, label, context, L) (RFC 8446 §7.1), L = out.len (at most 255):
-// HKDF-Expand(secret, HkdfLabel, L), HkdfLabel = uint16 L || opaque label<7..255> =
-// "tls13 " + label || opaque context<0..255>. False when label or context is too long.
-fun expandLabel(out: &mut Slice<Secret<U8>>, secret: &Slice<Secret<U8>>, label: &Slice<U8>, ctx: &Slice<U8>): Bool {
-  if (label.len > 249u64 || ctx.len > 255u64 || out.len > 255u64) { return false }
-  val k = hmacKey(secret)
-  expandLabelWith(out, k, label, ctx)
-}
-
-// HKDF-Expand-Label with the secret's HMAC key already made
-fun expandLabelWith(out: &mut Slice<Secret<U8>>, k: &HmacKey, label: &Slice<U8>, ctx: &Slice<U8>): Bool {
-  if (label.len > 249u64 || ctx.len > 255u64 || out.len > 255u64) { return false }
-  var info: Array<Secret<U8>, 514> = [0; 514]
-  info[0] = (out.len >> 8).truncU8()
-  info[1] = out.len.truncU8()
-  info[2] = (6u64 + label.len).truncU8()
-  for (j in 0u64 until 6u64) { info[3u64 + j] = TLS13_PREFIX[j] }
-  for (j in 0u64 until label.len) { if (j < 249u64) { info[9u64 + j] = label[j] } }
-  val c = 9u64 + label.len
-  if (c < 514u64) { info[c] = ctx.len.truncU8() }
-  for (j in 0u64 until ctx.len) { if (c + 1u64 + j < 514u64) { info[c + 1u64 + j] = ctx[j] } }
-  val n = c + 1u64 + ctx.len
-  hkdfExpandWith(out, k, info.sub(0u64, if (n <= 514u64) { n } else { 514u64 }))
-}
-
-// Derive-Secret(secret, label, messages) = HKDF-Expand-Label(secret, label,
-// Transcript-Hash(messages), 32); the caller passes the transcript hash.
-fun deriveSecret(out: &mut Array<Secret<U8>, 32>, secret: &Slice<Secret<U8>>, label: &Slice<U8>, hash: &Slice<U8>): Bool =
-  expandLabel(out.sub(0u64, 32u64), secret, label, hash)
-
-fun deriveSecretWith(out: &mut Array<Secret<U8>, 32>, k: &HmacKey, label: &Slice<U8>, hash: &Slice<U8>): Bool =
-  expandLabelWith(out.sub(0u64, 32u64), k, label, hash)

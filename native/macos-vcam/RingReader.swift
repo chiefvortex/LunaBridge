@@ -62,14 +62,27 @@ public final class RingReader {
     }
 
     public func readLatestNV12(into buffer: inout Data) -> FrameMetadata? {
-        readFrame(into: &buffer, paced: false, targetBuffer: 0, maxLag: 0)
+        accessFrame(paced: false, targetBuffer: 0, maxLag: 0) { _, slotPtr, fb in
+            if buffer.count != fb { buffer = Data(count: fb) }
+            buffer.withUnsafeMutableBytes { if let dst = $0.baseAddress { memcpy(dst, slotPtr, fb) } }
+        }
     }
 
     public func readPacedNV12(into buffer: inout Data, targetBuffer: Int = 2, maxLag: Int = 5) -> FrameMetadata? {
-        readFrame(into: &buffer, paced: true, targetBuffer: targetBuffer, maxLag: maxLag)
+        accessFrame(paced: true, targetBuffer: targetBuffer, maxLag: maxLag) { _, slotPtr, fb in
+            if buffer.count != fb { buffer = Data(count: fb) }
+            buffer.withUnsafeMutableBytes { if let dst = $0.baseAddress { memcpy(dst, slotPtr, fb) } }
+        }
     }
 
-    private func readFrame(into buffer: inout Data, paced: Bool, targetBuffer: Int, maxLag: Int) -> FrameMetadata? {
+    /// Zero-copy lock-free paced access directly against the mmap'd SHM slot pointer.
+    public func readPacedPointer(targetBuffer: Int = 2, maxLag: Int = 5, lastKnownSeq: Int64 = -1, _ body: (FrameMetadata, UnsafeRawPointer) -> Void) -> FrameMetadata? {
+        accessFrame(paced: true, targetBuffer: targetBuffer, maxLag: maxLag, lastKnownSeq: lastKnownSeq) { meta, slotPtr, _ in
+            body(meta, slotPtr)
+        }
+    }
+
+    private func accessFrame(paced: Bool, targetBuffer: Int, maxLag: Int, lastKnownSeq: Int64 = -1, _ body: (FrameMetadata, UnsafeRawPointer, Int) -> Void) -> FrameMetadata? {
         guard ensureMapped(), let ptr = base else { return nil }
         for _ in 0..<3 {
             let seq1 = ptr.load(fromByteOffset: 32, as: Int64.self)
@@ -118,17 +131,18 @@ public final class RingReader {
                 targetSeq = seq1
             }
 
+            if lastKnownSeq >= 0 && targetSeq == lastKnownSeq { return nil }
+            let meta = FrameMetadata(width: width, height: height, stride: stride, frameBytes: frameBytes, writeSeq: targetSeq)
             let slot = Int((targetSeq - 1) % Int64(slots))
-            let slotPtr = ptr.advanced(by: Self.headerSize + slot * frameBytes)
-            if buffer.count != frameBytes { buffer = Data(count: frameBytes) }
-            buffer.withUnsafeMutableBytes { if let dst = $0.baseAddress { memcpy(dst, slotPtr, frameBytes) } }
+            let slotPtr = UnsafeRawPointer(ptr.advanced(by: Self.headerSize + slot * frameBytes))
+            body(meta, slotPtr, frameBytes)
             OSMemoryBarrier()
             let seq2 = ptr.load(fromByteOffset: 32, as: Int64.self)
             let validWindow = paced ? (seq2 >= targetSeq && (seq2 - targetSeq) < Int64(slots)) : (seq1 == seq2)
             if validWindow {
                 lastSeq = targetSeq
                 idlePolls = 0
-                return FrameMetadata(width: width, height: height, stride: stride, frameBytes: frameBytes, writeSeq: targetSeq)
+                return meta
             }
         }
         return nil

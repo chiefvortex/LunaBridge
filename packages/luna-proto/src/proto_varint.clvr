@@ -159,34 +159,6 @@ fun protoGetBytesField(raw: &Bytes, wantedField: U32): Bytes? {
   null
 }
 
-// Read all length-delimited payloads for `wantedField`.
-fun protoGetAllBytesField(raw: &Bytes, wantedField: U32): Buf<Bytes> {
-  var out = Buf<Bytes>()
-  var pos = 0u64
-  while (pos < raw.len) decreases (raw.len - pos) {
-    val tr = protoReadTag(raw, pos)
-    if (!tr.ok) { return out }
-    pos = tr.next
-    if (tr.wire == WIRE_BYTES) {
-      val lr = protoReadVarint(raw, pos)
-      if (!lr.ok) { return out }
-      pos = lr.next
-      if (pos > raw.len || raw.len - pos < lr.value) { return out }
-      if (tr.field == wantedField) {
-        var item = Bytes()
-        item.append(raw.sub(pos, lr.value))
-        out.push(item)
-      }
-      pos = pos + lr.value
-    } else {
-      val nx = protoSkipValue(raw, pos, tr.wire) ?: return out
-      if (nx <= pos) { return out }
-      pos = nx
-    }
-  }
-  out
-}
-
 // Read the first varint value for `wantedField`, or null.
 fun protoGetVarintField(raw: &Bytes, wantedField: U32): U64? {
   var pos = 0u64

@@ -31,25 +31,22 @@ fun httpHtmlOk(html: &Bytes): HttpResponse = HttpResponse(200u32, "text/html; ch
 fun httpNotModified(): HttpResponse = HttpResponse(304u32, "application/octet-stream", Bytes())
 fun httpNotFound(): HttpResponse = HttpResponse(404u32, "application/json", copyBytes(b"{\"ok\":false,\"error\":\"not_found\"}"))
 
-private fun jsonOptStr(v: &JsonValue, key: &String, defVal: String): String =
-  (v.get(key) ?: return defVal).asStr() ?: defVal
-
-private fun jsonOptF64(v: &JsonValue, key: &String, defVal: F64): F64 =
-  (v.get(key) ?: return defVal).asF64() ?: defVal
-
-private fun jsonOptBool(v: &JsonValue, key: &String, defVal: Bool): Bool =
-  (v.get(key) ?: return defVal).asBool() ?: defVal
-
+private fun jsonOptF64(v: &JsonValue, key: &String, defVal: F64): F64 = (v.get(key) ?: return defVal).asF64() ?: defVal
+private fun jsonOptBool(v: &JsonValue, key: &String, defVal: Bool): Bool = (v.get(key) ?: return defVal).asBool() ?: defVal
+private fun jsonOptStr(v: &JsonValue, key: &String, defVal: String): String = (v.get(key) ?: return defVal).asStr() ?: defVal
 private fun jsonOptU32(v: &JsonValue, key: &String, defVal: U32): U32 {
   val f = (v.get(key) ?: return defVal).asF64() ?: return defVal
   if (f != f || f < 0.0 || f > 4294967295.0) { return defVal }
   f.truncI64().truncU32()
 }
-
 private fun jsonOptI32(v: &JsonValue, key: &String, defVal: I32): I32 {
   val f = (v.get(key) ?: return defVal).asF64() ?: return defVal
   if (f != f || f < -2147483648.0 || f > 2147483647.0) { return defVal }
   f.truncI64().truncI32()
+}
+private fun parseJsonObj(body: &Bytes): JsonValue? {
+  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
+  when (pr) { is Err -> null; is Ok -> pr.value.share() }
 }
 
 fun findBytes(haystack: &Bytes, needle: &Bytes, start: U64): U64 {
@@ -148,213 +145,110 @@ data AfCmdInput(val afMode: I32, val metering: I32)
 data StationCmdInput(val mode: String, val ssid: String, val password: String, val ip: String, val resetBle: Bool, val connectNow: Bool)
 
 fun parseGimbalJson(body: &Bytes): GimbalCmdInput {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) {
-    is Err -> GimbalCmdInput("center", 0.0, 0.0, 0.0, 0.0, 0.0)
-    is Ok -> {
-      val v = pr.value.share()
-      GimbalCmdInput(jsonOptStr(v, "action", "center"), jsonOptF64(v, "roll", 0.0), jsonOptF64(v, "pitch", 0.0), jsonOptF64(v, "yaw", 0.0), jsonOptF64(v, "upDown", 0.0), jsonOptF64(v, "leftRight", 0.0))
-    }
-  }
+  val v = parseJsonObj(body) ?: return GimbalCmdInput("center", 0.0, 0.0, 0.0, 0.0, 0.0)
+  GimbalCmdInput(jsonOptStr(v, "action", "center"), jsonOptF64(v, "roll", 0.0), jsonOptF64(v, "pitch", 0.0), jsonOptF64(v, "yaw", 0.0), jsonOptF64(v, "upDown", 0.0), jsonOptF64(v, "leftRight", 0.0))
 }
 
 fun parseZoomJson(body: &Bytes): ZoomCmdInput {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) {
-    is Err -> ZoomCmdInput(1.0, false)
-    is Ok -> {
-      val v = pr.value.share()
-      ZoomCmdInput(jsonOptF64(v, "zoom", 1.0), jsonOptBool(v, "isTele", false))
-    }
-  }
+  val v = parseJsonObj(body) ?: return ZoomCmdInput(1.0, false)
+  ZoomCmdInput(jsonOptF64(v, "zoom", 1.0), jsonOptBool(v, "isTele", false))
 }
 
 fun parseCropModeJson(body: &Bytes): String {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) {
-    is Err -> "4:3"
-    is Ok -> {
-      val m = jsonOptStr(pr.value.share(), "mode", "4:3")
-      if (m == "4:3" || m == "native") { "4:3" }
-      else if (m == "1080p") { "1080p" }
-      else if (m == "1:1") { "1:1" }
-      else if (m == "9:16") { "9:16" }
-      else { "16:9" }
-    }
-  }
+  val v = parseJsonObj(body) ?: return "4:3"
+  val m = jsonOptStr(v, "mode", "4:3")
+  if (m == "4:3" || m == "native") { "4:3" }
+  else if (m == "1080p" || m == "1:1" || m == "9:16") { m }
+  else { "16:9" }
 }
 
 fun parseTrackingJson(body: &Bytes): TrackCmdInput {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) {
-    is Err -> TrackCmdInput(false, false, 0.5, 0.5, false, 4u32)
-    is Ok -> {
-      val v = pr.value.share()
-      val hasClick = v.get("clickX") != null && v.get("clickY") != null
-      TrackCmdInput(
-        jsonOptBool(v, "enabled", true),
-        hasClick,
-        if (hasClick) { jsonOptF64(v, "clickX", 0.5) } else { 0.5 },
-        if (hasClick) { jsonOptF64(v, "clickY", 0.5) } else { 0.5 },
-        v.get("anchor") != null,
-        jsonOptU32(v, "anchor", 4u32)
-      )
-    }
-  }
+  val v = parseJsonObj(body) ?: return TrackCmdInput(false, false, 0.5, 0.5, false, 4u32)
+  val hasClick = v.get("clickX") != null && v.get("clickY") != null
+  TrackCmdInput(
+    jsonOptBool(v, "enabled", true), hasClick,
+    if (hasClick) { jsonOptF64(v, "clickX", 0.5) } else { 0.5 },
+    if (hasClick) { jsonOptF64(v, "clickY", 0.5) } else { 0.5 },
+    v.get("anchor") != null, jsonOptU32(v, "anchor", 4u32)
+  )
 }
 
 fun parseImageJson(body: &Bytes, fallback: &ImageSettings): ImageSettings {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) {
-    is Err -> fallback.copy()
-    is Ok -> {
-      val v = pr.value.share()
-      val evNew = jsonOptF64(v, "ev", fallback.evTenths.toF64() / 10.0)
-      val evT = if (evNew == evNew && evNew > -10.0 && evNew < 10.0) { (evNew * 10.0).truncI64().truncI32() } else { fallback.evTenths }
-      val shutNew = jsonOptF64(v, "shutter", fallback.shutterSeconds)
-      val shutClamped = if (shutNew == shutNew && shutNew >= 0.0 && shutNew <= 30.0) { shutNew } else { fallback.shutterSeconds }
-      fallback.copy(
-        program = jsonOptI32(v, "aeMode", fallback.program),
-        iso = jsonOptI32(v, "iso", fallback.iso),
-        shutterSeconds = shutClamped,
-        evTenths = evT,
-        kelvin = jsonOptI32(v, "wbKelvin", fallback.kelvin),
-        filter = jsonOptI32(v, "filter", fallback.filter),
-        colorMode = jsonOptI32(v, "colorMode", fallback.colorMode),
-        sharpness = jsonOptI32(v, "sharpness", fallback.sharpness),
-        afMode = jsonOptI32(v, "afMode", fallback.afMode),
-        metering = jsonOptI32(v, "metering", fallback.metering)
-      )
-    }
-  }
+  val v = parseJsonObj(body) ?: return fallback.copy()
+  val evNew = jsonOptF64(v, "ev", fallback.evTenths.toF64() / 10.0)
+  val evT = if (evNew == evNew && evNew > -10.0 && evNew < 10.0) { (evNew * 10.0).truncI64().truncI32() } else { fallback.evTenths }
+  val shutNew = jsonOptF64(v, "shutter", fallback.shutterSeconds)
+  val shutClamped = if (shutNew == shutNew && shutNew >= 0.0 && shutNew <= 30.0) { shutNew } else { fallback.shutterSeconds }
+  fallback.copy(
+    program = jsonOptI32(v, "aeMode", fallback.program), iso = jsonOptI32(v, "iso", fallback.iso),
+    shutterSeconds = shutClamped, evTenths = evT, kelvin = jsonOptI32(v, "wbKelvin", fallback.kelvin),
+    filter = jsonOptI32(v, "filter", fallback.filter), colorMode = jsonOptI32(v, "colorMode", fallback.colorMode),
+    sharpness = jsonOptI32(v, "sharpness", fallback.sharpness), afMode = jsonOptI32(v, "afMode", fallback.afMode),
+    metering = jsonOptI32(v, "metering", fallback.metering)
+  )
 }
 
-fun parseRecordActiveJson(body: &Bytes): Bool {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "active", false) }
-}
-
-fun parseAutoConnectJson(body: &Bytes): Bool {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "enabled", false) }
-}
-
-fun parseRefocusRestartJson(body: &Bytes): Bool {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) { is Err -> false; is Ok -> jsonOptBool(pr.value.share(), "restartLive", false) }
-}
+fun parseRecordActiveJson(body: &Bytes): Bool { val v = parseJsonObj(body) ?: return false; jsonOptBool(v, "active", false) }
+fun parseAutoConnectJson(body: &Bytes): Bool { val v = parseJsonObj(body) ?: return false; jsonOptBool(v, "enabled", false) }
+fun parseRefocusRestartJson(body: &Bytes): Bool { val v = parseJsonObj(body) ?: return false; jsonOptBool(v, "restartLive", false) }
 
 fun parseAfJson(body: &Bytes, fallbackAf: I32, fallbackMet: I32): AfCmdInput {
   val defAf = if (isValidAfMode(fallbackAf)) { fallbackAf } else { 3i32 }
   val defMet = if (isValidMetering(fallbackMet)) { fallbackMet } else { 1i32 }
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) {
-    is Err -> AfCmdInput(defAf, defMet)
-    is Ok -> {
-      val v = pr.value.share()
-      val rawAf = jsonOptI32(v, "afMode", defAf)
-      val rawMet = jsonOptI32(v, "metering", defMet)
-      AfCmdInput(if (isValidAfMode(rawAf)) { rawAf } else { defAf }, if (isValidMetering(rawMet)) { rawMet } else { defMet })
-    }
-  }
+  val v = parseJsonObj(body) ?: return AfCmdInput(defAf, defMet)
+  val rawAf = jsonOptI32(v, "afMode", defAf)
+  val rawMet = jsonOptI32(v, "metering", defMet)
+  AfCmdInput(if (isValidAfMode(rawAf)) { rawAf } else { defAf }, if (isValidMetering(rawMet)) { rawMet } else { defMet })
 }
 
 fun parseReplaySecondsJson(body: &Bytes): U64 {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) { is Err -> 15u64; is Ok -> jsonOptU32(pr.value.share(), "seconds", 15u32).toU64() }
+  val v = parseJsonObj(body) ?: return 15u64
+  jsonOptU32(v, "seconds", 15u32).toU64()
 }
 
 fun parseStationJson(body: &Bytes): StationCmdInput {
-  val pr = parseJson(String.fromUtf8(copyBytes(body)) ?: "{}")
-  when (pr) {
-    is Err -> StationCmdInput("sta", "", "", "", false, true)
-    is Ok -> {
-      val v = pr.value.share()
-      val m = jsonOptStr(v, "mode", "sta").trim().toLowerAscii()
-      StationCmdInput(
-        if (m == "ap") { "ap" } else { "sta" },
-        jsonOptStr(v, "ssid", "").trim(),
-        jsonOptStr(v, "password", ""),
-        jsonOptStr(v, "ip", "").trim(),
-        jsonOptBool(v, "resetBle", false),
-        jsonOptBool(v, "connectNow", true)
-      )
-    }
-  }
+  val v = parseJsonObj(body) ?: return StationCmdInput("sta", "", "", "", false, true)
+  val m = jsonOptStr(v, "mode", "sta").trim().toLowerAscii()
+  StationCmdInput(
+    if (m == "ap") { "ap" } else { "sta" }, jsonOptStr(v, "ssid", "").trim(),
+    jsonOptStr(v, "password", ""), jsonOptStr(v, "ip", "").trim(),
+    jsonOptBool(v, "resetBle", false), jsonOptBool(v, "connectNow", true)
+  )
 }
 
 fun buildStatusJson(
-  cameraIp: &String,
-  port: U32,
-  shmName: &String,
-  link: &CameraLinkState,
-  framesDecoded: U64,
-  width: U32,
-  height: U32,
-  shmWriteSeq: U64,
-  parked: Bool,
-  fps: U64,
-  nearby: Bool,
-  nearbyName: &String,
-  nearbyAddr: &String,
-  autoConnect: Bool,
-  cropMode: &String,
-  lastError: &String
+  cameraIp: &String, port: U32, shmName: &String, link: &CameraLinkState, framesDecoded: U64,
+  width: U32, height: U32, shmWriteSeq: U64, parked: Bool, fps: U64, nearby: Bool,
+  nearbyName: &String, nearbyAddr: &String, autoConnect: Bool, cropMode: &String,
+  lastError: &String, armedWaiting: Bool
 ): Bytes {
   var boxObj = jsonNull()
   if (link.tracking && link.trackData.rect.ok) {
     boxObj = jsonObject()
-    boxObj = boxObj.with("x", jsonNum(link.trackData.rect.x.toF64()))
-    boxObj = boxObj.with("y", jsonNum(link.trackData.rect.y.toF64()))
-    boxObj = boxObj.with("w", jsonNum(link.trackData.rect.width.toF64()))
-    boxObj = boxObj.with("h", jsonNum(link.trackData.rect.height.toF64()))
+    boxObj = boxObj.with("x", jsonNum(link.trackData.rect.x.toF64())); boxObj = boxObj.with("y", jsonNum(link.trackData.rect.y.toF64()))
+    boxObj = boxObj.with("w", jsonNum(link.trackData.rect.width.toF64())); boxObj = boxObj.with("h", jsonNum(link.trackData.rect.height.toF64()))
   }
-
   var root = jsonObject()
-  root = root.with("ok", jsonBool(true))
-  root = root.with("connected", jsonBool(link.connected))
-  root = root.with("nearby", jsonBool(nearby))
-  root = root.with("nearbyName", jsonStr(nearbyName.share()))
-  root = root.with("nearbyAddr", jsonStr(nearbyAddr.share()))
-  root = root.with("autoConnect", jsonBool(autoConnect))
-  root = root.with("lastError", jsonStr(lastError.share()))
-  root = root.with("cameraIp", jsonStr(cameraIp.share()))
-  root = root.with("port", jsonNum(port.toF64()))
-  root = root.with("shmName", jsonStr(shmName.share()))
-  root = root.with("cropMode", jsonStr(cropMode.share()))
-  root = root.with("batteryPct", jsonNum(link.battery.percent.toF64()))
-  root = root.with("batteryCharging", jsonBool(link.battery.onAdapter))
-  root = root.with("remoteBatteryPct", jsonNum(link.remoteBattery.percent.toF64()))
-  root = root.with("remoteCharging", jsonBool(link.remoteBattery.onAdapter))
-  root = root.with("remoteConnected", jsonBool(link.remoteConnected))
-  root = root.with("tempC", jsonNum(link.temperature.valueC.toF64()))
-  root = root.with("recording", jsonBool(link.recording))
-  root = root.with("recordingSec", jsonNum(link.recordingSeconds.toF64()))
-  root = root.with("framesDecoded", jsonNum(framesDecoded.toF64()))
-  root = root.with("shmWriteSeq", jsonNum(shmWriteSeq.toF64()))
-  root = root.with("width", jsonNum(width.toF64()))
-  root = root.with("height", jsonNum(height.toF64()))
-  root = root.with("fps", jsonNum(fps.toF64()))
-  root = root.with("parked", jsonBool(parked))
-  root = root.with("yaw", jsonNum(link.gimbalAngle.yaw.toF64()))
-  root = root.with("pitch", jsonNum(link.gimbalAngle.pitch.toF64()))
-  root = root.with("roll", jsonNum(link.gimbalAngle.roll.toF64()))
-  root = root.with("zoom", jsonNum(link.zoom))
-  root = root.with("isTele", jsonBool(link.isTeleLens))
-  root = root.with("aeMode", jsonNum(link.image.program.toF64()))
-  root = root.with("iso", jsonNum(link.image.iso.toF64()))
-  root = root.with("shutter", jsonNum(link.image.shutterSeconds))
-  root = root.with("wbKelvin", jsonNum(link.image.kelvin.toF64()))
-  root = root.with("ev", jsonNum(link.image.evTenths.toF64() / 10.0))
-  root = root.with("colorMode", jsonNum(link.image.colorMode.toF64()))
-  root = root.with("filter", jsonNum(link.image.filter.toF64()))
-  root = root.with("sharpness", jsonNum(link.image.sharpness.toF64()))
-  root = root.with("afMode", jsonNum(link.image.afMode.toF64()))
-  root = root.with("metering", jsonNum(link.image.metering.toF64()))
-  root = root.with("tracking", jsonBool(link.tracking))
-  root = root.with("trackState", jsonNum(link.trackData.state.toF64()))
-  root = root.with("trackCandidates", jsonNum(link.trackData.candidates.toF64()))
-  root = root.with("trackBox", boxObj)
-  val txt = root.stringify()
-  strToBytes(txt)
+  root = root.with("ok", jsonBool(true)); root = root.with("connected", jsonBool(link.connected)); root = root.with("nearby", jsonBool(nearby))
+  root = root.with("nearbyName", jsonStr(nearbyName.share())); root = root.with("nearbyAddr", jsonStr(nearbyAddr.share()))
+  root = root.with("autoConnect", jsonBool(autoConnect)); root = root.with("armedWaiting", jsonBool(armedWaiting))
+  root = root.with("lastError", jsonStr(lastError.share())); root = root.with("cameraIp", jsonStr(cameraIp.share()))
+  root = root.with("port", jsonNum(port.toF64())); root = root.with("shmName", jsonStr(shmName.share())); root = root.with("cropMode", jsonStr(cropMode.share()))
+  root = root.with("batteryPct", jsonNum(link.battery.percent.toF64())); root = root.with("batteryCharging", jsonBool(link.battery.onAdapter))
+  root = root.with("remoteBatteryPct", jsonNum(link.remoteBattery.percent.toF64())); root = root.with("remoteCharging", jsonBool(link.remoteBattery.onAdapter))
+  root = root.with("remoteConnected", jsonBool(link.remoteConnected)); root = root.with("tempC", jsonNum(link.temperature.valueC.toF64()))
+  root = root.with("recording", jsonBool(link.recording)); root = root.with("recordingSec", jsonNum(link.recordingSeconds.toF64()))
+  root = root.with("framesDecoded", jsonNum(framesDecoded.toF64())); root = root.with("shmWriteSeq", jsonNum(shmWriteSeq.toF64()))
+  root = root.with("width", jsonNum(width.toF64())); root = root.with("height", jsonNum(height.toF64())); root = root.with("fps", jsonNum(fps.toF64()))
+  root = root.with("parked", jsonBool(parked)); root = root.with("yaw", jsonNum(link.gimbalAngle.yaw.toF64()))
+  root = root.with("pitch", jsonNum(link.gimbalAngle.pitch.toF64())); root = root.with("roll", jsonNum(link.gimbalAngle.roll.toF64()))
+  root = root.with("zoom", jsonNum(link.zoom)); root = root.with("isTele", jsonBool(link.isTeleLens))
+  root = root.with("aeMode", jsonNum(link.image.program.toF64())); root = root.with("iso", jsonNum(link.image.iso.toF64()))
+  root = root.with("shutter", jsonNum(link.image.shutterSeconds)); root = root.with("wbKelvin", jsonNum(link.image.kelvin.toF64()))
+  root = root.with("ev", jsonNum(link.image.evTenths.toF64() / 10.0)); root = root.with("colorMode", jsonNum(link.image.colorMode.toF64()))
+  root = root.with("filter", jsonNum(link.image.filter.toF64())); root = root.with("sharpness", jsonNum(link.image.sharpness.toF64()))
+  root = root.with("afMode", jsonNum(link.image.afMode.toF64())); root = root.with("metering", jsonNum(link.image.metering.toF64()))
+  root = root.with("tracking", jsonBool(link.tracking)); root = root.with("trackState", jsonNum(link.trackData.state.toF64()))
+  root = root.with("trackCandidates", jsonNum(link.trackData.candidates.toF64())); root = root.with("trackBox", boxObj)
+  strToBytes(root.stringify())
 }

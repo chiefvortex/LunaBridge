@@ -3,10 +3,7 @@ package luna.proto
 // Camera SD-card recording control: cmd 4 START_CAPTURE, cmd 5 STOP_CAPTURE,
 // cmd 15 CAPTURE_STATUS, notifications 8208 & 8230.
 
-const CAPTURE_MODE_NORMAL: U64 = 1u64
 const CAPTURE_STATE_IDLE: U64 = 0u64
-const CAPTURE_STATE_NORMAL: U64 = 1u64
-const RECORD_STATE_IDLE: U64 = 0u64
 const RECORD_STATE_RECORDING: U64 = 4u64
 
 data CaptureStatus(val ok: Bool, val state: U64, val captureTimeSec: U32, val exposureMode: U32, val keyTimeSec: U32)

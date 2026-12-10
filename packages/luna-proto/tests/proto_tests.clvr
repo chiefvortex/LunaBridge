@@ -275,22 +275,181 @@ fun testFixturesAndVideo(fs: &mut Fs): Bytes? {
   for (_i in 0u32 until 50u32) {
     if (det.feed(flat, 64u32, 64u32, 64u32)) { trig = true }
   }
-  val e10 = failIf(trig && det.triggerCount == 1u32, b"ParkedFrameDetector triggers at 50 flat frames")
-  if (e10 != null) { return e10 }
+  failIf(trig && det.triggerCount == 1u32, b"ParkedFrameDetector triggers at 50 flat frames")
+}
 
-  val tf = ImageTransform(true, true)
-  val e11 = failIf(tf.filterDesc() == "vflip" && tf.yawSign() == -1i32 && tf.pitchSign() == -1i32, b"ImageTransform flip+mirror")
-  if (e11 != null) { return e11 }
-  var opts = videoPipelineDefault()
-  opts = opts.copy(upscale = UpscaleBackend.UpscaleCpu, sharpen = SharpenMode.SharpenCas, denoise = DenoiseMode.DenoiseHqdn3d)
-  val vf = opts.buildVfChain()
-  failIf(vf.contains("lanczos") && vf.contains("cas=strength=") && vf.contains("hqdn3d"), b"buildVfChain")
+data PropRng(val s: U64)
+
+fun PropRng.next(&mut this): U64 {
+  var x = this.s
+  if (x == 0u64) { x = 0x9E3779B97F4A7C15u64 }
+  x = x ^ (x >> 12); x = x ^ (x << 25); x = x ^ (x >> 27)
+  this = PropRng(x)
+  x *% 0x2545F4914F6CDD1Du64
+}
+
+fun PropRng.nextBytes(&mut this, n: U64): Bytes {
+  var b = Bytes()
+  for (_i in 0u64 until n) { b.push((this.next() >> 56).truncU8()) }
+  b
+}
+
+fun testPropertiesProto(err: &mut Out) {
+  var rng = PropRng(0xCAFEBABE12345678u64)
+
+  // P1: UCD2 arbitrary chunk sizes + garbage resync + empty-pending fast path
+  for (_t in 0u64 until 100u64) {
+    val types: Array<U8, 3> = [UCD2_TYPE_MEDIA, UCD2_TYPE_MESSAGE, UCD2_TYPE_STREAM]
+    val t1 = types[rng.next() % 3u64]; val t2 = types[rng.next() % 3u64]
+    val s1 = (rng.next() & 0xFFu64).truncU8(); val s2 = (rng.next() & 0xFFu64).truncU8()
+    val n1 = rng.next() % 64u64
+    val n2 = rng.next() % 64u64
+    val b1 = rng.nextBytes(n1); val b2 = rng.nextBytes(n2)
+    val f1 = ucd2Encode(t1, s1, b1); val f2 = ucd2Encode(t2, s2, b2)
+
+    var pFast = ucd2ParserNew()
+    val gotFast = pFast.feed(f1)
+    assertTrue(err, gotFast.len == 1u64 && pFast.pending.len == 0u64 && gotFast[0u64].body.len == b1.len, b"P1 fast path")
+
+    val gLen = (rng.next() % 12u64) + 1u64
+    var stream = Bytes()
+    for (_g in 0u64 until gLen) {
+      val gb = (rng.next() >> 56).truncU8()
+      stream.push(if (gb == 0x55u8) { 0x56u8 } else { gb })
+    }
+    stream.append(f1); stream.append(f2)
+    val cSz = (rng.next() % 13u64) + 1u64
+    var p = ucd2ParserNew()
+    var got = Buf<Ucd2Frame>()
+    var off = 0u64
+    while (off < stream.len) decreases (stream.len - off) {
+      val take = if (off +% cSz > stream.len) { stream.len - off } else { cSz }
+      var ch = Bytes(); ch.append(stream.sub(off, take))
+      val fs = p.feed(ch)
+      for (k in 0u64 until fs.len) { got.push(fs[k].share()) }
+      off = off + take
+    }
+    assertEqU64(err, got.len, 2u64, b"P1 frame count")
+    assertEqU64(err, p.droppedBytes, gLen, b"P1 dropped garbage")
+    assertTrue(err, got[0u64].frameType == t1 && got[0u64].sequence == s1 && got[0u64].body.len == b1.len && got[1u64].frameType == t2 && got[1u64].body.len == b2.len, b"P1 payload")
+  }
+
+  // P2: Protobuf varint / ZigZag32 / tag roundtrip + fuzz bytes never trap
+  for (_t in 0u64 until 120u64) {
+    val v = rng.next() >> (rng.next() % 64u64)
+    var vb = Bytes(); protoWriteVarint(vb, v)
+    val vr = protoReadVarint(vb, 0u64)
+    assertTrue(err, vr.ok && vr.value == v && vr.next == vb.len, b"P2 varint")
+    val sv = (rng.next() & 0xFFFFFFFFu64).truncI32()
+    assertTrue(err, unZigZag32(zigzag32(sv)) == sv, b"P2 zigzag32")
+    val fld = ((rng.next() % 536870911u64) + 1u64).truncU32()
+    val wr = (rng.next() % 6u64).truncU8()
+    var tb = Bytes(); protoWriteTag(tb, fld, wr)
+    val tr = protoReadTag(tb, 0u64)
+    assertTrue(err, tr.ok && tr.field == fld && tr.wire == (wr & 7u8), b"P2 tag")
+    val fLen = rng.next() % 40u64
+    val fuzz = rng.nextBytes(fLen)
+    val _fv = protoReadVarint(fuzz, 0u64)
+    val fsk = protoSkipValue(fuzz, 0u64, (rng.next() % 8u64).truncU8())
+    val _fg = protoGetBytesField(fuzz, 1u32)
+    assertTrue(err, fsk == null || fsk <= fuzz.len, b"P2 fuzz skip")
+  }
+
+  // P3: nextValidMsgId 30-bit wrap + lunaBuildMessageBody / lunaParseMessage roundtrip
+  for (t in 0u64 until 120u64) {
+    val cur = if (t == 0u64) { 0u32 } else if (t == 1u64) { MSG_ID_MASK } else if (t == 2u64) { 0xFFFFFFFFu32 } else { (rng.next() & 0xFFFFFFFFu64).truncU32() }
+    val nid = nextValidMsgId(cur)
+    assertTrue(err, nid >= 1u32 && nid <= MSG_ID_MASK && (nid & 0xC0000000u32) == 0u32, b"P3 msgId")
+    val code = (rng.next() & 0xFFFFu64).truncU16()
+    val isReq = (rng.next() & 1u64) == 1u64
+    val plLen = rng.next() % 32u64
+    val pl = rng.nextBytes(plLen)
+    val mFrm = ucd2Encode(UCD2_TYPE_MESSAGE, 1u8, lunaBuildMessageBody(code, nid, pl, isReq))
+    val mRead = ucd2TryRead(mFrm, 0u64)
+    val mFrame = mRead.frame.share()
+    val parsed = lunaParseMessage(mFrame)
+    assertTrue(err, parsed.ok && parsed.code == code && parsed.messageId() == nid && parsed.isRequest() == isReq && parsed.payload.len == pl.len, b"P3 msg roundtrip")
+  }
+
+  // P4: Annex-B 3-byte, 4-byte, 5+-zero-run splitNalUnits + isRandomAccessPoint
+  for (_t in 0u64 until 100u64) {
+    var st = Bytes(); var anyRap = false; var kinds: Array<U64, 3> = [0u64; 3]
+    for (k in 0u64 until 3u64) {
+      val sc = rng.next() % 3u64; kinds[k] = sc
+      val zeros = if (sc == 0u64) { 2u64 } else if (sc == 1u64) { 3u64 } else { 5u64 + (rng.next() % 3u64) }
+      for (_z in 0u64 until zeros) { st.push(0u8) }
+      st.push(1u8)
+      val nt = (rng.next() % 40u64).truncU8()
+      if (nt >= 16u8 && nt <= 21u8) { anyRap = true }
+      st.push(nt << 1); st.push(0x01u8); st.push(0x80u8)
+      val pLen = 2u64 + (rng.next() % 6u64)
+      for (_p in 0u64 until pLen) { st.push(((rng.next() % 254u64) + 1u64).truncU8()) }
+    }
+    val nals = splitNalUnits(st)
+    assertEqU64(err, nals.len, 3u64, b"P4 nal count")
+    for (k in 0u64 until 3u64) {
+      val expSc = if (kinds[k] == 0u64) { 3u64 } else { 4u64 }
+      assertEqU64(err, nals[k].startCodeLen, expSc, b"P4 startCodeLen")
+      if (k > 0u64 && kinds[k] == 1u64) { assertTrue(err, st[nals[k].offset - 1u64] != 0u8, b"P4 no trailing 0x00") }
+    }
+    assertTrue(err, isRandomAccessPoint(st) == anyRap, b"P4 isRandomAccessPoint")
+  }
+
+  // P5: ReplayBuffer batched eviction (>80 frames -> head >= 32 compaction) + takeClip RAP & caps
+  var rb = ReplayBuffer(1000u64, 4096u64, Buf<ReplayEntry>(), 0u64, 0u64, 0u64)
+  for (i in 0u64 until 100u64) {
+    var au = Bytes(); au.push(0u8); au.push(0u8); au.push(0u8); au.push(1u8)
+    au.push((if ((i % 8u64) == 0u64) { 19u8 } else { 1u8 }) << 1); au.push(0x01u8); au.push(0x80u8)
+    val randLen = 60u64 + (rng.next() % 80u64)
+    au.append(rng.nextBytes(randLen))
+    rb.add(au, i *% 40u64)
+    assertTrue(err, rb.head < 32u64 && rb.totalBytes <= rb.maxBytes, b"P5 compaction & cap")
+    if (i >= 10u64) {
+      val clip = rb.takeClip((rng.next() % 3u64) + 1u64)
+      assertTrue(err, clip.startsAtKeyFrame && clip.elementaryStream.len > 0u64 && clip.endMs >= clip.startMs, b"P5 takeClip")
+    }
+  }
+  assertEqU64(err, rb.addedCount, 100u64, b"P5 addedCount")
+
+  // P6: Dual-battery telemetry independence & 0..100 clamping
+  val emptyB = LunaBatteryInfo(false, -1i32, 0i32, false)
+  for (_t in 0u64 until 100u64) {
+    val cL = rng.next() % 140u64; val cA = rng.next() % 3u64
+    val rL = rng.next() % 140u64; val rA = rng.next() % 3u64; val rC = rng.next() & 1u64
+    var cB = Bytes(); protoWriteVarintField(cB, 1u32, cA); protoWriteVarintField(cB, 2u32, cL)
+    var pB = Bytes(); protoWriteVarintField(pB, 1u32, rA); protoWriteVarintField(pB, 2u32, rL); protoWriteVarintField(pB, 3u32, rC)
+    var opts = Bytes(); protoWriteBytesField(opts, OPT_BATTERY_STATUS, cB); protoWriteBytesField(opts, OPT_SCREEN_BATTERY_INFO, pB)
+    var resp = Bytes(); protoWriteBytesField(resp, 2u32, opts)
+    val snap = parseGetPowerOptionsResp(resp, emptyB, emptyB)
+    val expC = if (cL > 100u64) { 100i32 } else { cL.truncI32() }
+    val expR = if (rL > 100u64) { 100i32 } else { rL.truncI32() }
+    assertTrue(err, snap.camOk && snap.camBattery.percent == expC && snap.camBattery.onAdapter == (cA >= 1u64), b"P6 cam")
+    assertTrue(err, snap.remoteOk && snap.remoteBattery.percent == expR && snap.remoteBattery.onAdapter == (rA >= 1u64) && snap.remoteConnected == (rC != 0u64), b"P6 remote")
+    var adpOnly = Bytes(); protoWriteVarintField(adpOnly, 1u32, if (cA >= 1u64) { 0u64 } else { 1u64 })
+    val inc = tryParseBatteryIncremental(adpOnly, snap.camBattery)
+    assertTrue(err, inc.ok && inc.percent == expC && inc.onAdapter != snap.camBattery.onAdapter, b"P6 incremental")
+  }
+
+  // P7: ImageSettings roundtrip & partial updates preserve untouched fields & validate AF/metering
+  for (_t in 0u64 until 100u64) {
+    val base = ImageSettings(
+      true, EXP_ISO_PRIORITY, 100i32 + (rng.next() % 3200u64).truncI32(), 0.01, 0i32,
+      (rng.next() % 41u64).truncI32() - 20i32, 2700i32 + (rng.next() % 4000u64).truncI32(),
+      (rng.next() % 5u64).truncI32(), (rng.next() % 100u64).truncI32(),
+      (rng.next() % 3u64).truncI32(), (rng.next() % 3u64).truncI32(), 3i32, 0i32
+    )
+    val full = imageSettingsTryParse(imageSettingsSetBody(base, FUNCTION_MODE_VIDEO, true), imageSettingsDefault())
+    assertTrue(err, full.ok && full.iso == base.iso && full.evTenths == base.evTenths && full.kelvin == base.kelvin, b"P7 full")
+    val part = imageSettingsTryParseWrapped(afAndMeteringSetBody((rng.next() % 10u64).truncI32(), (rng.next() % 4u64).truncI32(), FUNCTION_MODE_VIDEO), base)
+    assertTrue(err, part.ok && part.iso == base.iso && part.evTenths == base.evTenths && part.kelvin == base.kelvin && isValidAfMode(part.afMode) && isValidMetering(part.metering), b"P7 partial")
+  }
 }
 
 fun main(io: Io) {
   testUcd2(io.err)
   testProtoAndProtocol(io.err)
   testTrackingAndBle(io.err)
+  testPropertiesProto(io.err)
   val ferr = testFixturesAndVideo(io.fs)
   if (ferr != null) { assertTrue(io.err, false, ferr) }
   io.out.println(b"PASS: all luna.proto tests & real camera fixtures verified")

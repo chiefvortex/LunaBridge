@@ -7,7 +7,7 @@ SHIM_C := native/shim/luna_os_shim.c
 BUILD_DIR := build
 CLEVER_TARGETS ?= $(HOME)/.clever/toolchains/current/lib/targets
 
-.PHONY: all build prove test ble-macos vt-macos vcam-macos macos-app check-linux-c11 install-macos install-linux clean
+.PHONY: all build prove test ble-macos vt-macos wifi-macos vcam-macos macos-app check-linux-c11 install-macos install-linux clean
 
 all: build
 
@@ -32,13 +32,17 @@ vt-macos:
 	@mkdir -p $(BUILD_DIR)
 	$(SWIFTC) -O native/macos-decode/LunaVtDecoder.swift -o $(BUILD_DIR)/luna-vt-decode
 
+wifi-macos:
+	@mkdir -p $(BUILD_DIR)
+	$(SWIFTC) -O native/wifi-macos/LunaWifiHelper.swift -framework CoreWLAN -o $(BUILD_DIR)/luna-wifi-macos
+
 vcam-macos:
 	@mkdir -p $(BUILD_DIR)
 	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/RingReader.swift native/macos-vcam/LunaCameraProvider.swift
 	$(SWIFTC) -parse-as-library -typecheck native/macos-vcam/RingReader.swift native/macos-vcam/App/*.swift
 	$(SWIFTC) -emit-object -parse-as-library native/macos-vcam/RingReader.swift -o $(BUILD_DIR)/RingReader.o
 
-macos-app: build vt-macos ble-macos
+macos-app: build vt-macos ble-macos wifi-macos
 	bash native/macos-vcam/build-vcam.sh
 
 prove:
@@ -62,7 +66,7 @@ check-linux-c11:
 		-isystem $(CLEVER_TARGETS)/clang/include \
 		-c $(SHIM_C) -o $(BUILD_DIR)/check-shim-arm64.o
 
-install-macos: build ble-macos vt-macos
+install-macos: build ble-macos vt-macos wifi-macos
 	bash packaging/macos/install.sh
 
 install-linux: build

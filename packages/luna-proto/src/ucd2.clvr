@@ -121,14 +121,11 @@ data Ucd2StreamParser(val pending: Bytes, val droppedBytes: U64, val invalidFram
 
 fun ucd2ParserNew(): Ucd2StreamParser = Ucd2StreamParser(Bytes(), 0u64, 0u64)
 
-fun Ucd2StreamParser.feed(&mut this, chunk: &Bytes): Buf<Ucd2Frame> {
+private fun ucd2ScanBuffer(dropped0: U64, invalid0: U64, buf: &Bytes): (Ucd2StreamParser, Buf<Ucd2Frame>) {
   var frames = Buf<Ucd2Frame>()
-  var buf = Bytes()
-  buf.append(this.pending)
-  buf.append(chunk)
   var pos = 0u64
-  var dropped = this.droppedBytes
-  var invalid = this.invalidFrames
+  var dropped = dropped0
+  var invalid = invalid0
 
   while (pos < buf.len) decreases (buf.len - pos) {
     if (!ucd2HasMagicAt(buf, pos)) {
@@ -160,7 +157,20 @@ fun Ucd2StreamParser.feed(&mut this, chunk: &Bytes): Buf<Ucd2Frame> {
   if (pos < buf.len) {
     remBuf.append(buf.sub(pos, buf.len - pos))
   }
-  this = Ucd2StreamParser(remBuf, dropped, invalid)
+  (Ucd2StreamParser(remBuf, dropped, invalid), frames)
+}
+
+fun Ucd2StreamParser.feed(&mut this, chunk: &Bytes): Buf<Ucd2Frame> {
+  if (this.pending.len == 0u64) {
+    val (nextP, frames) = ucd2ScanBuffer(this.droppedBytes, this.invalidFrames, chunk)
+    this = nextP
+    return frames
+  }
+  var joined = Bytes()
+  joined.append(this.pending)
+  joined.append(chunk)
+  val (nextP, frames) = ucd2ScanBuffer(this.droppedBytes, this.invalidFrames, joined)
+  this = nextP
   frames
 }
 

@@ -31,6 +31,7 @@ uint64_t luna_shm_create(uint64_t seq, const uint8_t *name, uint64_t name_len,
 uint64_t luna_shm_write_frame(uint64_t seq, uint64_t h, const uint8_t *nv12, uint64_t len,
                               uint64_t timestamp_ms, uint64_t frame_index);
 uint64_t luna_shm_read_seq(uint64_t seq, const uint8_t *name, uint64_t name_len);
+uint64_t luna_shm_read_latest(uint64_t seq, uint64_t h, uint8_t *out, uint64_t cap);
 uint64_t luna_shm_close(uint64_t seq, uint64_t h, uint64_t unlink_shm);
 
 /* Linux v4l2loopback NV12 writer */

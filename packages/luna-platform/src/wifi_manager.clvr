@@ -4,37 +4,33 @@ import std.strings.*
 
 // Cross-platform Wi-Fi adapter enumeration & AP joiner (macOS networksetup / Linux nmcli & iw).
 
-data NetAdapter(
-  val ifIndex: U64,
-  val name: String,
-  val ipv4: String,
-  val ssid: String
-)
+data NetAdapter(val ifIndex: U64, val name: String, val ipv4: String, val ssid: String)
+
+private fun bytesTrimStr(b: &Bytes): String {
+  var own = Bytes(); own.append(b)
+  (String.fromUtf8(own) ?: "").trim()
+}
+
+private fun runMacWifiText(seq: &mut SeqGen, args: &Buf<String>, maxWaitMs: U64): (Bool, String) {
+  val (ok1, out1) = runCmdCapture(seq, "luna-wifi-macos", args, maxWaitMs)
+  if (ok1 || out1.len > 0u64) { return (ok1, bytesTrimStr(out1)) }
+  val (ok2, out2) = runCmdCapture(seq, "./build/luna-wifi-macos", args, maxWaitMs)
+  (ok2, bytesTrimStr(out2))
+}
 
 fun parseAdapterLines(raw: &Bytes): Buf<NetAdapter> {
   var list = Buf<NetAdapter>()
-  var own = Bytes()
-  own.append(raw)
-  val textOpt = String.fromUtf8(own)
-  if (textOpt == null) { return list }
+  var own = Bytes(); own.append(raw)
+  val textOpt = String.fromUtf8(own) ?: return list
   val lines = textOpt.lines()
   for (i in 0u64 until lines.size()) {
     val line = lines.at(i).trim()
-    if (line.utf8.len > 0u64) {
-      val parts = line.split("|")
-      if (parts.size() >= 3u64) {
-        val idxStr = parts.at(0u64)
-        val ifName = parts.at(1u64)
-        val ip = parts.at(2u64)
-        val idxRes = parseU64(idxStr, 10u32)
-        val idx = when (idxRes) {
-          is Ok -> idxRes.value
-          is Err -> 0u64
-        }
-        if (idx > 0u64 && !ifName.startsWith("lo")) {
-          list.push(NetAdapter(idx, ifName, ip, ""))
-        }
-      }
+    val parts = line.split("|")
+    if (line.utf8.len > 0u64 && parts.size() >= 3u64) {
+      val idxRes = parseU64(parts.at(0u64), 10u32)
+      val idx = when (idxRes) { is Ok -> idxRes.value; is Err -> 0u64 }
+      val ifName = parts.at(1u64)
+      if (idx > 0u64 && !ifName.startsWith("lo")) { list.push(NetAdapter(idx, ifName, parts.at(2u64), "")) }
     }
   }
   list
@@ -45,36 +41,24 @@ fun listNetworkAdapters(seq: &mut SeqGen): Buf<NetAdapter> {
   var buf = Bytes.zeros(8192u64)
   val n = luna_net_list_adapters(seq.next(), buf)
   if (n == 0u64 || n > buf.len) { return Buf<NetAdapter>() }
-  var sub = Bytes()
-  sub.append(buf.sub(0u64, n))
+  var sub = Bytes(); sub.append(buf.sub(0u64, n))
   parseAdapterLines(sub)
 }
 
 // Parse macOS `networksetup -listallhardwareports` output for the Wi-Fi/AirPort BSD device name.
 fun parseMacWifiDevice(raw: &String): String {
-  val text = raw.share()
-  val lines = text.lines()
+  val text = raw.share(); val lines = text.lines()
   var expectDevice = false
   for (i in 0u64 until lines.size()) {
     val line = lines.at(i).trim()
     if (line.startsWith("Hardware Port:")) {
       val parts = line.split("Hardware Port:")
-      if (parts.size() >= 2u64) {
-        val portName = parts.at(1u64).trim()
-        expectDevice = portName == "Wi-Fi" || portName == "AirPort"
-      } else {
-        expectDevice = false
-      }
+      expectDevice = if (parts.size() >= 2u64) { val p = parts.at(1u64).trim(); p == "Wi-Fi" || p == "AirPort" } else { false }
     } else if (expectDevice && line.startsWith("Device:")) {
       val parts = line.split("Device:")
-      if (parts.size() >= 2u64) {
-        val dev = parts.at(1u64).trim()
-        if (dev.utf8.len > 0u64) { return dev }
-      }
+      if (parts.size() >= 2u64) { val dev = parts.at(1u64).trim(); if (dev.utf8.len > 0u64) { return dev } }
       expectDevice = false
-    } else if (line.utf8.len == 0u64) {
-      expectDevice = false
-    }
+    } else if (line.utf8.len == 0u64) { expectDevice = false }
   }
   ""
 }
@@ -83,18 +67,27 @@ fun parseMacWifiDevice(raw: &String): String {
 fun detectWifiInterface(seq: &mut SeqGen, preferred: &String): String {
   val p = preferred.share()
   if (p.utf8.len > 0u64 && p != "auto") { return p }
-  val os = luna_os_kind(seq.next())
-  if (os == OS_MACOS) {
-    var args = Buf<String>()
-    args.push("-listallhardwareports")
+  if (luna_os_kind(seq.next()) == OS_MACOS) {
+    var args = Buf<String>(); args.push("-listallhardwareports")
     val (ok, out) = runCmdCapture(seq, "/usr/sbin/networksetup", args, 1500u64)
-    if (ok) {
-      val parsed = parseMacWifiDevice(String.fromUtf8(out) ?: "")
-      if (parsed.utf8.len > 0u64) { return parsed }
-    }
+    if (ok) { val parsed = parseMacWifiDevice(String.fromUtf8(out) ?: ""); if (parsed.utf8.len > 0u64) { return parsed } }
     return "en0"
   }
   "wlan0"
+}
+
+// Scan for an already-broadcasting `Luna Ultra ...OSC` Wi-Fi AP on macOS.
+fun scanVisibleLunaWifiSsid(seq: &mut SeqGen, ifName: &String): String {
+  if (luna_os_kind(seq.next()) == OS_MACOS) {
+    var args = Buf<String>(); args.push("scan-luna"); args.push(detectWifiInterface(seq, ifName))
+    val (ok, txt) = runMacWifiText(seq, args, 8000u64)
+    if (ok && txt.startsWith("FOUND ") && txt.utf8.len > 6u64) {
+      val raw = txt.utf8
+      var sB = Bytes(); sB.append(raw.sub(6u64, raw.len - 6u64))
+      return (String.fromUtf8(sB) ?: "").trim()
+    }
+  }
+  ""
 }
 
 // Query currently associated SSID for a Wi-Fi interface (auto-detected if "auto").
@@ -102,14 +95,18 @@ fun queryInterfaceSsid(seq: &mut SeqGen, ifName: &String): String {
   val os = luna_os_kind(seq.next())
   val iface = detectWifiInterface(seq, ifName)
   if (os == OS_MACOS) {
-    var args = Buf<String>()
-    args.push("-getairportnetwork")
-    args.push(iface.share())
-    val (ok, out) = runCmdCapture(seq, "/usr/sbin/networksetup", args, 1500u64)
-    if (!ok) { return "" }
-    val txt = (String.fromUtf8(out) ?: "").trim()
-    val colon = txt.split(": ")
-    if (colon.size() >= 2u64) { return colon.at(1u64).trim() }
+    var args = Buf<String>(); args.push("-getairportnetwork"); args.push(iface.share())
+    val (ok, out) = runCmdCapture(seq, "/usr/sbin/networksetup", args, 2000u64)
+    if (ok) {
+      val txt = bytesTrimStr(out)
+      if (!txt.startsWith("You are not associated")) {
+        val colon = txt.split(": ")
+        if (colon.size() >= 2u64) { val s = colon.at(1u64).trim(); if (s.utf8.len > 0u64) { return s } }
+      }
+    }
+    var hArgs = Buf<String>(); hArgs.push("preferred-home"); hArgs.push(iface.share())
+    val (hOk, homeSsid) = runMacWifiText(seq, hArgs, 2500u64)
+    if (hOk && homeSsid.utf8.len > 0u64 && !homeSsid.startsWith("ERROR ")) { return homeSsid }
     return ""
   }
   if (os == OS_LINUX) {
@@ -119,12 +116,7 @@ fun queryInterfaceSsid(seq: &mut SeqGen, ifName: &String): String {
     if (!ok) { return "" }
     val txt = String.fromUtf8(out) ?: return ""
     val lines = txt.lines()
-    for (i in 0u64 until lines.size()) {
-      val l = lines.at(i).trim()
-      if (l.startsWith("yes:")) {
-        return l.split(":").at(1u64).trim()
-      }
-    }
+    for (i in 0u64 until lines.size()) { val l = lines.at(i).trim(); if (l.startsWith("yes:")) { return l.split(":").at(1u64).trim() } }
   }
   ""
 }
@@ -134,22 +126,18 @@ fun joinCameraWifi(seq: &mut SeqGen, ifName: &String, ssid: &String, password: &
   val os = luna_os_kind(seq.next())
   val iface = detectWifiInterface(seq, ifName)
   if (os == OS_MACOS) {
-    var args = Buf<String>()
-    args.push("-setairportnetwork")
-    args.push(iface.share())
-    args.push(ssid.share())
+    var wArgs = Buf<String>(); wArgs.push("join"); wArgs.push(iface.share()); wArgs.push(ssid.share()); wArgs.push(password.share())
+    val (wOk, wTxt) = runMacWifiText(seq, wArgs, 22000u64)
+    if (wOk && wTxt.startsWith("OK")) { return true }
+    var args = Buf<String>(); args.push("-setairportnetwork"); args.push(iface.share()); args.push(ssid.share())
     if (password.utf8.len > 0u64) { args.push(password.share()) }
-    val (ok, out) = runCmdCapture(seq, "/usr/sbin/networksetup", args, 8000u64)
+    val (ok, out) = runCmdCapture(seq, "/usr/sbin/networksetup", args, 20000u64)
     if (!ok) { return false }
-    val txt = (String.fromUtf8(out) ?: "").trim()
-    if (txt.startsWith("Failed") || txt.startsWith("Could not") || txt.startsWith("Error:")) {
-      return false
-    }
-    return true
+    val txt = bytesTrimStr(out)
+    return !txt.startsWith("Failed") && !txt.startsWith("Could not") && !txt.startsWith("Error:")
   }
   if (os == OS_LINUX) {
-    var args = Buf<String>()
-    args.push("dev"); args.push("wifi"); args.push("connect"); args.push(ssid.share())
+    var args = Buf<String>(); args.push("dev"); args.push("wifi"); args.push("connect"); args.push(ssid.share())
     if (password.utf8.len > 0u64) { args.push("password"); args.push(password.share()) }
     if (iface.utf8.len > 0u64) { args.push("ifname"); args.push(iface.share()) }
     val (ok, _) = runCmdCapture(seq, "nmcli", args, 10000u64)
@@ -162,8 +150,7 @@ fun joinCameraWifi(seq: &mut SeqGen, ifName: &String, ssid: &String, password: &
 fun extractSerialTailFromSsid(ssid: &String): String {
   val osc = ssid.split(".OSC")
   if (osc.size() < 2u64) { return "" }
-  val base = osc.at(0u64).trim()
-  val words = base.split(" ")
+  val words = osc.at(0u64).trim().split(" ")
   if (words.size() == 0u64) { return "" }
   val last = words.at(words.size() - 1u64)
   if (last == "Ultra" || last == "Luna") { return "" }

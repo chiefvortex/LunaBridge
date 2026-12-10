@@ -6,8 +6,6 @@ package luna.proto
 
 const EXP_AUTO: I32 = 0i32
 const EXP_ISO_PRIORITY: I32 = 1i32
-const EXP_SHUTTER_PRIORITY: I32 = 2i32
-const EXP_MANUAL: I32 = 3i32
 const EXP_AUTO_STILL_BANK: I32 = 5i32
 
 const OPT_SHARPNESS: U32 = 6u32
@@ -21,25 +19,14 @@ const OPT_METERING: U32 = 46u32
 const OPT_AF_MODE: U32 = 93u32
 const OPT_IQ_3A_MODE: U32 = 100u32
 const OPT_FILTER_STRENGTH: U32 = 104u32
-
 const EXP_FIELD_PROGRAM: U32 = 1u32
 const EXP_FIELD_ISO: U32 = 2u32
 const EXP_FIELD_SHUTTER: U32 = 3u32
 
 data ImageSettings(
-  val ok: Bool,
-  val program: I32,
-  val iso: I32,
-  val shutterSeconds: F64,
-  val isoCeiling: I32,
-  val evTenths: I32,
-  val kelvin: I32,
-  val filter: I32,
-  val filterStrength: I32,
-  val colorMode: I32,
-  val sharpness: I32,
-  val afMode: I32,
-  val metering: I32
+  val ok: Bool, val program: I32, val iso: I32, val shutterSeconds: F64,
+  val isoCeiling: I32, val evTenths: I32, val kelvin: I32, val filter: I32,
+  val filterStrength: I32, val colorMode: I32, val sharpness: I32, val afMode: I32, val metering: I32
 )
 
 fun imageSettingsDefault(): ImageSettings =
@@ -114,17 +101,6 @@ fun afAndMeteringSetBody(afMode: I32, metering: I32, functionMode: U64): Bytes {
   protoWriteBytesField(body, 1u32, packed)
   protoWriteBytesField(body, 2u32, inner)
   protoWriteVarintField(body, 3u32, functionMode)
-  body
-}
-
-fun imageSettingsAnswerBody(s: &ImageSettings): Bytes {
-  val full = imageSettingsSetBody(s, FUNCTION_MODE_VIDEO, false)
-  // Omit field 3 (functionMode) when answering GET
-  var body = Bytes()
-  val p1 = protoGetBytesField(full, 1u32)
-  val p2 = protoGetBytesField(full, 2u32)
-  if (p1 != null) { protoWriteBytesField(body, 1u32, p1) }
-  if (p2 != null) { protoWriteBytesField(body, 2u32, p2) }
   body
 }
 

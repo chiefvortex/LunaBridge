@@ -48,6 +48,7 @@ pure extern fun luna_net_close_pinned(seq: U64, h: U64): U64 models m0_2
 pure extern fun luna_shm_create(seq: U64, name: &Bytes, w: U32, h: U32, stride: U32, slots: U32): U64 models m0_shm
 pure extern fun luna_shm_write_frame(seq: U64, h: U64, nv12: &Bytes, tsMs: U64, frameIdx: U64): U64 models m0_shmw
 pure extern fun luna_shm_read_seq(seq: U64, name: &Bytes): U64 models m0_b
+pure extern fun luna_shm_read_latest(seq: U64, h: U64, out: &mut Bytes): U64 models m0_hbm
 pure extern fun luna_shm_close(seq: U64, h: U64, unlinkShm: U64): U64 models m0_3
 
 // Linux v4l2loopback
@@ -111,18 +112,22 @@ fun runCmdCapture(seq: &mut SeqGen, cmd: &String, args: &Buf<String>, maxWaitMs:
   var chunk = Bytes.zeros(4096u64)
   val start = luna_wall_ms(seq.next())
   var guard = 0u32
-  while (guard < 200u32 && out.len < 65536u64) decreases (200u32 - guard) {
+  var timedOut = false
+  while (guard < 800u32 && out.len < 65536u64) decreases (800u32 - guard) {
     guard = guard + 1u32
     val n = luna_proc_read(seq.next(), h, chunk, 50u64)
     if (n == 0u64 || n == SHIM_ERR) {
       break
     } else if (n == SHIM_AGAIN) {
       val now = luna_wall_ms(seq.next())
-      if (now -% start >= maxWaitMs) { break }
+      if (now -% start >= maxWaitMs) {
+        timedOut = true
+        break
+      }
     } else {
       out.append(chunk.sub(0u64, n))
     }
   }
   val code = luna_proc_wait(seq.next(), h, 1u64)
-  (code == 0u64, out)
+  (!timedOut && code == 0u64, out)
 }

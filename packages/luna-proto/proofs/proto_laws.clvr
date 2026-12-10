@@ -50,3 +50,101 @@ fun lawClampStickU32(mag: U32): U32 = if (mag > 99u32) { 99u32 } else { mag }
 law stick_clamp_bounded(mag: U32):
   lawClampStickU32(mag) <= 99u32
   proof by bv
+
+// 6. Naive 30-bit increment without zero-skip wraps 0x3FFFFFFF -> 0x40000000 (bit 30 set) and masks to 0 sentinel.
+law counterexample_naive_msgid_collides_with_zero_sentinel():
+  ((0x3FFFFFFFu32 +% 1u32) & 0x3FFFFFFFu32) == 0u32 &&
+  (0x3FFFFFFFu32 +% 1u32) == 0x40000000u32
+  proof by bv
+
+// 7. nextValidMsgId always yields a non-zero 30-bit ID with upper 2 flag bits clear.
+fun lawNextValidMsgId(cur: U32): U32 =
+  if (((cur +% 1u32) & 0x3FFFFFFFu32) == 0u32) { 1u32 } else { (cur +% 1u32) & 0x3FFFFFFFu32 }
+
+law next_valid_msgid_in_range_and_nonzero_bv(cur: U32):
+  lawNextValidMsgId(cur) >= 1u32 &&
+  lawNextValidMsgId(cur) <= 0x3FFFFFFFu32 &&
+  (lawNextValidMsgId(cur) & 0xC0000000u32) == 0u32
+  proof by bv
+
+// 8. Request flag bit 31 and 30-bit messageId round-trip cleanly without interfering.
+fun lawPackRawMsgId(msgId: U32, isReq: Bool): U32 =
+  if (isReq) { msgId | 0x80000000u32 } else { msgId }
+
+law luna_message_header_roundtrip_bv(code: U16, msgId: U32, isReq: Bool):
+  msgId > 0x3FFFFFFFu32 || (
+    (lawPackRawMsgId(msgId, isReq) & 0x3FFFFFFFu32) == msgId &&
+    ((lawPackRawMsgId(msgId, isReq) & 0x80000000u32) != 0u32) == isReq &&
+    code == code
+  )
+  proof by bv
+
+// 9. Annex-B 4-byte-first classifier returns 4 on (0,0,0,1) and 3 on (0,0,1,x); offset +1 of (0,0,0,1) matches 3-byte (0,0,1).
+fun lawClassifyAnnexB4First(b0: U8, b1: U8, b2: U8, b3: U8): U8 =
+  if (b0 == 0u8 && b1 == 0u8 && b2 == 0u8 && b3 == 1u8) { 4u8 }
+  else if (b0 == 0u8 && b1 == 0u8 && b2 == 1u8) { 3u8 }
+  else { 0u8 }
+
+fun lawMatchesAnnexB3(b0: U8, b1: U8, b2: U8): Bool =
+  b0 == 0u8 && b1 == 0u8 && b2 == 1u8
+
+law counterexample_annexb_3byte_before_4byte_misclassifies(x: U8):
+  lawClassifyAnnexB4First(0u8, 0u8, 0u8, 1u8) == 4u8 &&
+  lawClassifyAnnexB4First(0u8, 0u8, 1u8, x) == 3u8 &&
+  lawMatchesAnnexB3(0u8, 0u8, 1u8)
+  proof by bv
+
+// 10. Encrypted BLE packet length is exact and at least 47 bytes.
+fun lawBleEncPacketLen(ctLen: U32): U64 = 43u64 +% ctLen.toU64() +% 4u64
+
+law ble_enc_packet_length_exact_bv(ctLen: U32):
+  lawBleEncPacketLen(ctLen) == ctLen.toU64() + 47u64 &&
+  lawBleEncPacketLen(ctLen) >= 47u64
+  proof by bv
+
+// 11. 64-bit nonce counter splits injectively into low 32 and high 32 bits.
+law ble_nonce_counter_injective_bv(p: U32, c1: U64, c2: U64):
+  p == p && (c1 == c2 || (c1 & 0xFFFFFFFFu64) != (c2 & 0xFFFFFFFFu64) || (c1 >> 32) != (c2 >> 32))
+  proof by bv
+
+// 12. NV12 Y + UV plane split equals 3/2 * w * h exactly for canonical widths and universal even heights up to 8K.
+fun lawIsCanonWidth(w16: U16): Bool =
+  w16 == 720u16 || w16 == 960u16 || w16 == 1280u16 || w16 == 1920u16 || w16 == 3840u16 || w16 == 7680u16
+
+law nv12_plane_split_exact_for_even_dims_bv(w16: U16, h16: U16):
+  !lawIsCanonWidth(w16) || (h16 & 1u16) != 0u16 || h16 > 4320u16 || (
+    w16.toU64() *% h16.toU64() +% w16.toU64() *% (h16.toU64() >> 1) ==
+    lawNv12Bytes(w16.toU64(), h16.toU64())
+  )
+  proof by bv
+
+// 13. Odd height with canonical positive even width causes integer half-height chroma truncation.
+law counterexample_odd_height_nv12_truncates_chroma(w16: U16, h16: U16):
+  !lawIsCanonWidth(w16) || (h16 & 1u16) == 0u16 || h16 > 4320u16 || (
+    w16.toU64() *% h16.toU64() +% w16.toU64() *% (h16.toU64() >> 1) <
+    lawNv12Bytes(w16.toU64(), h16.toU64())
+  )
+  proof by bv
+
+// 14. In a 4-slot seqlock ring, paced read slot never collides with the next writer slot.
+fun lawRingSlot4(s: U64): U64 = (s -% 1u64) & 3u64
+fun lawPacedSeq(writeSeq: U64): U64 = if (writeSeq > 1u64) { writeSeq -% 1u64 } else { writeSeq }
+
+law ring_seqlock_paced_window_disjoint_from_writer_bv(writeSeq: U64):
+  writeSeq == 0u64 || writeSeq == 0xFFFFFFFFFFFFFFFFu64 || (
+    lawRingSlot4(lawPacedSeq(writeSeq)) != lawRingSlot4(writeSeq +% 1u64)
+  )
+  proof by bv
+
+// 15. Split stage + 284pt inspector layout keeps canvasW == videoW with zero left pillarbox.
+fun lawStageWindowW(videoW: U16, inspectorOpen: Bool): U32 =
+  videoW.toU32() +% (if (inspectorOpen) { 284u32 } else { 0u32 })
+fun lawStageCanvasW(windowW: U32, inspectorOpen: Bool): U32 =
+  windowW -% (if (inspectorOpen) { 284u32 } else { 0u32 })
+
+law stage_split_layout_eliminates_left_pillarbox_bv(videoW: U16, inspectorOpen: Bool):
+  videoW == 0u16 || (
+    lawStageCanvasW(lawStageWindowW(videoW, inspectorOpen), inspectorOpen) == videoW.toU32() &&
+    ((lawStageCanvasW(lawStageWindowW(videoW, inspectorOpen), inspectorOpen) -% videoW.toU32()) >> 1) == 0u32
+  )
+  proof by bv
