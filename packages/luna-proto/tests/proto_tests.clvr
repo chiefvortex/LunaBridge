@@ -443,6 +443,16 @@ fun testPropertiesProto(err: &mut Out) {
     val part = imageSettingsTryParseWrapped(afAndMeteringSetBody((rng.next() % 10u64).truncI32(), (rng.next() % 4u64).truncI32(), FUNCTION_MODE_VIDEO), base)
     assertTrue(err, part.ok && part.iso == base.iso && part.evTenths == base.evTenths && part.kelvin == base.kelvin && isValidAfMode(part.afMode) && isValidMetering(part.metering), b"P7 partial")
   }
+
+  // Audit regressions: tag range bounds, NV12 stride0 < width, battery U64 wrap & chargebox false onAdapter
+  assertTrue(err, !protoReadTag(b"\x00", 0u64).ok && !protoReadTag(b"\x92\x80\x80\x80\x80\x01", 0u64).ok, b"audit protoReadTag range")
+  var pd = parkedDetectorDefault()
+  assertTrue(err, !pd.feed(Bytes.zeros(30u64), 100u32, 2u32, 10u32), b"audit parked stride0 < width")
+  var overBat = Bytes(); protoWriteVarintField(overBat, 2u32, 0x100000005u64)
+  assertTrue(err, tryParseBattery(overBat).percent == 100i32, b"audit battery u64 overflow")
+  var cbNoSub = Bytes(); protoWriteVarintField(cbNoSub, 1u32, 1u64)
+  val (cbInfo, cbConn) = tryParseChargeboxBattery(cbNoSub, emptyB)
+  assertTrue(err, cbConn && !cbInfo.onAdapter && !cbInfo.ok, b"audit chargebox empty bSub")
 }
 
 fun main(io: Io) {

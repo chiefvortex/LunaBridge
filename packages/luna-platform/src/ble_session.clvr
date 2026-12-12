@@ -149,7 +149,7 @@ private fun waitBleReply(
   wantMsgId: U32, wantCodeA: U16, wantCodeB: U16, timeoutMs: U64
 ): BleMessage {
   val deadline = luna_wall_ms(seq.next()) +% timeoutMs; var guard = 0u32
-  while (guard < 400u32 && luna_wall_ms(seq.next()) < deadline) decreases (400u32 - guard) {
+  while (guard < 400u32 && errOut.len == 0u64 && luna_wall_ms(seq.next()) < deadline) decreases (400u32 - guard) {
     guard = guard + 1u32; var qi = 0u64
     while (qi < pendingFrames.len) decreases (pendingFrames.len - qi) {
       val m = decodeBleFrame(pendingFrames[qi].share(), hasKey, aesKey)
@@ -174,6 +174,7 @@ private fun bleSendEncryptedCmd(
   seq: &mut SeqGen, proc: &BleHelperProcess, code: U16, content: &Bytes, msgId: &mut U32, txSeq: &mut U8,
   aesKey: &Array<Secret<U8>, 16>, nonceBase: &Bytes
 ): (Bool, U32) {
+  if (txSeq == 255u8) { return (false, 0u32) }
   msgId = msgId +% 1u32; val id = msgId; val s = txSeq; txSeq = txSeq +% 1u8
   val pt = lunaBuildMessageBody(code, id, content, true)
   val aad = bleEncryptedAad(s, pt.len)

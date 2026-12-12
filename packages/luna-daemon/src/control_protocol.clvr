@@ -63,9 +63,26 @@ fun findBytes(haystack: &Bytes, needle: &Bytes, start: U64): U64 {
   0xFFFFFFFFFFFFFFFFu64
 }
 
+private fun afterColonTrimmed(lower: &String): String {
+  val b = strToBytes(lower)
+  val colonIdx = findBytes(b, b":", 0u64)
+  if (colonIdx == 0xFFFFFFFFFFFFFFFFu64) { return "" }
+  var valB = Bytes(); valB.append(b.sub(colonIdx +% 1u64, b.len - (colonIdx +% 1u64)))
+  (String.fromUtf8(valB) ?: "").trim()
+}
+
+private fun isLoopbackHost(h: &String): Bool =
+  h == "127.0.0.1" || h == "localhost" || h == "[::1]" ||
+  h.startsWith("127.0.0.1:") || h.startsWith("localhost:") || h.startsWith("[::1]:")
+
+private fun isLoopbackOrigin(o: &String): Bool =
+  o == "null" || o == "http://127.0.0.1" || o == "http://localhost" || o == "http://[::1]" ||
+  o.startsWith("http://127.0.0.1:") || o.startsWith("http://localhost:") || o.startsWith("http://[::1]:")
+
 fun parseHttpRequest(raw: &Bytes): HttpRequest? {
   val hdrEnd = findBytes(raw, b"\r\n\r\n", 0u64)
   if (hdrEnd == 0xFFFFFFFFFFFFFFFFu64) { return null }
+  if (hdrEnd > 8192u64) { return HttpRequest("TOO_LARGE", "/", "", Bytes()) }
   var hdrCopy = Bytes(); hdrCopy.append(raw.sub(0u64, hdrEnd))
   val hdrText = String.fromUtf8(hdrCopy) ?: return null
   val lines = hdrText.lines()
@@ -88,21 +105,51 @@ fun parseHttpRequest(raw: &Bytes): HttpRequest? {
   }
 
   var contentLen = 0u64
+  var seenContentLen = false
+  var seenHost = false
+  var badHeader = false
+  var hostOk = true
+  var originOk = true
+  var secSiteOk = true
+  var ctypeOk = true
   for (i in 1u64 until lines.size()) {
     val lower = lines.at(i).trim().toLowerAscii()
-    if (lower.startsWith("content-length:")) {
-      val lowerB = strToBytes(lower)
-      val colonIdx = findBytes(lowerB, b":", 0u64)
-      if (colonIdx != 0xFFFFFFFFFFFFFFFFu64) {
-        var valB = Bytes(); valB.append(lowerB.sub(colonIdx +% 1u64, lowerB.len - (colonIdx +% 1u64)))
-        val r = parseU64((String.fromUtf8(valB) ?: "0").trim(), 10u32)
-        when (r) { is Ok -> { contentLen = r.value }; is Err -> {} }
+    if (lower.startsWith("transfer-encoding:")) {
+      badHeader = true
+    } else if (lower.startsWith("content-length:")) {
+      val valStr = afterColonTrimmed(lower)
+      val r = parseU64(valStr, 10u32)
+      when (r) {
+        is Ok -> {
+          if (seenContentLen && r.value != contentLen) { badHeader = true }
+          seenContentLen = true
+          contentLen = r.value
+        }
+        is Err -> { badHeader = true }
       }
+    } else if (lower.startsWith("host:")) {
+      if (seenHost) { badHeader = true }
+      seenHost = true
+      val hv = afterColonTrimmed(lower)
+      hostOk = isLoopbackHost(hv)
+    } else if (lower.startsWith("origin:")) {
+      val ov = afterColonTrimmed(lower)
+      originOk = isLoopbackOrigin(ov)
+    } else if (lower.startsWith("sec-fetch-site:")) {
+      val sv = afterColonTrimmed(lower)
+      if (sv == "cross-site") { secSiteOk = false }
+    } else if (lower.startsWith("content-type:") && method == "POST") {
+      val cv = afterColonTrimmed(lower)
+      if (cv.startsWith("application/x-www-form-urlencoded") || cv.startsWith("multipart/form-data") || cv.startsWith("text/plain")) { ctypeOk = false }
     }
   }
 
+  if (badHeader) { return HttpRequest("BAD", path, query, Bytes()) }
+  if (!hostOk || !originOk || !secSiteOk || !ctypeOk) { return HttpRequest("FORBIDDEN", path, query, Bytes()) }
+  if (contentLen > 65536u64) { return HttpRequest("TOO_LARGE", path, query, Bytes()) }
+
   val bodyStart = hdrEnd +% 4u64
-  if (raw.len < bodyStart +% contentLen) { return null }
+  if (raw.len < bodyStart || (raw.len - bodyStart) < contentLen) { return null }
   var body = Bytes()
   if (contentLen > 0u64) { body.append(raw.sub(bodyStart, contentLen)) }
   HttpRequest(method, path, query, body)
@@ -114,13 +161,15 @@ fun encodeHttpResponse(resp: &HttpResponse): Bytes {
   strFmtU64(out, resp.statusCode.toU64())
   if (resp.statusCode == 200u32) { out.append(b" OK\r\n") }
   else if (resp.statusCode == 304u32) {
-    out.append(b" Not Modified\r\nContent-Length: 0\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n")
+    out.append(b" Not Modified\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
     return out
   } else if (resp.statusCode == 400u32) { out.append(b" Bad Request\r\n") }
+  else if (resp.statusCode == 403u32) { out.append(b" Forbidden\r\n") }
+  else if (resp.statusCode == 413u32) { out.append(b" Payload Too Large\r\n") }
   else { out.append(b" Not Found\r\n") }
   out.append(b"Content-Type: "); appendStr(out, resp.contentType)
   out.append(b"\r\nContent-Length: "); strFmtU64(out, resp.body.len)
-  out.append(b"\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n")
+  out.append(b"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
   out.append(resp.body)
   out
 }

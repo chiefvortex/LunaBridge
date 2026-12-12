@@ -4,9 +4,5 @@
 <dict>
 	<key>com.apple.developer.system-extension.install</key>
 	<true/>
-	<key>com.apple.security.application-groups</key>
-	<array>
-		<string>$(LUNA_TEAM_PREFIX)$(LUNABRIDGE_HOST_BUNDLE_ID)</string>
-	</array>
 </dict>
 </plist>

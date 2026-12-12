@@ -229,7 +229,7 @@ private fun gTag(y: Secret<Vec<U64, 2>>, rk: &Array<Secret<U8>, 176>, base: Vec<
 // ct = pt xor AES-CTR(key, nonce || counter 2..); tag = GHASH(H, aad, ct) xor AES(nonce || 1)
 fun gcmSeal(ct: &mut Bytes, tag: &mut Array<U8, 16>, key: &Array<Secret<U8>, 16>, nonce: &Array<U8, 12>,
   aad: &Bytes, pt: &Bytes) {
-  if (ct.len != pt.len || pt.len > 0xffffffffu64 *% 16u64) { return }
+  if (ct.len != pt.len || pt.len > 0xfffffffeu64 *% 16u64) { return }
   var rk: Array<Secret<U8>, 176> = [0u8; 176]
   var pw: Array<Secret<U64>, 16> = [0u64; 16]
   var sw: Array<Secret<U64>, 16> = [0u64; 16]
@@ -241,7 +241,7 @@ fun gcmSeal(ct: &mut Bytes, tag: &mut Array<U8, 16>, key: &Array<Secret<U8>, 16>
 // pt = ct xor the key stream, true when the tag matches; otherwise pt is cleared and false
 fun gcmOpen(pt: &mut Bytes, tag: &Array<U8, 16>, key: &Array<Secret<U8>, 16>, nonce: &Array<U8, 12>,
   aad: &Bytes, ct: &Bytes): Bool {
-  if (pt.len != ct.len || ct.len > 0xffffffffu64 *% 16u64) { return false }
+  if (pt.len != ct.len || ct.len > 0xfffffffeu64 *% 16u64) { return false }
   var rk: Array<Secret<U8>, 176> = [0u8; 176]
   var pw: Array<Secret<U64>, 16> = [0u64; 16]
   var sw: Array<Secret<U64>, 16> = [0u64; 16]

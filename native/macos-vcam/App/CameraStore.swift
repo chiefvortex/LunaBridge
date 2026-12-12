@@ -97,7 +97,9 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
     }
     func shutdown() {
         pollTask?.cancel(); pollTask = nil; editGraceTask?.cancel(); editGraceTask = nil
-        if let proc = daemonProcess, proc.isRunning { Task { _ = try? await postJSON("api/shutdown") } }
+        if let proc = daemonProcess, proc.isRunning {
+            proc.terminate()
+        }
     }
     func beginEditingControls() { editGraceTask?.cancel(); isEditingControls = true }
     func endEditingControls() {
@@ -117,7 +119,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
             if let ble = resolveHelperBinary("luna-ble-macos") { args += ["--ble-helper", ble.path] }
             p.arguments = args; var env = ProcessInfo.processInfo.environment
             env["PATH"] = "\(binURL.deletingLastPathComponent().path):\(env["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"):/usr/sbin:/sbin:/opt/homebrew/bin"
-            p.environment = env; p.standardOutput = Pipe(); p.standardError = Pipe()
+            p.environment = env; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
             do { try p.run(); daemonProcess = p } catch {
                 showBanner(AppBanner(key: "daemon_spawn", severity: .error, message: "Failed to start daemon: \(error.localizedDescription)", actionLabel: "Retry", actionKind: .restartDaemon))
             }
@@ -250,7 +252,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         }
     }
 
-    func setCrop(_ mode: String) { cropMode = mode }
+    func setCrop(_ mode: String) { cropMode = mode; applyCrop(mode) }
     func applyCrop(_ mode: String) { guard status?.cropMode != mode else { return }; Task { isBusy = true; defer { isBusy = false }; _ = try? await postJSON("api/crop", body: "{\"mode\":\"\(mode)\"}"); await fetchStatus() } }
     func applyZoom() { let z = min(max(zoomValue, 1.0), 5.0), tele = isTele; Task { _ = try? await postJSON("api/zoom", body: "{\"zoom\":\(z),\"isTele\":\(tele)}") } }
     func toggleTracking() { postAndRefresh("api/tracking/toggle") }

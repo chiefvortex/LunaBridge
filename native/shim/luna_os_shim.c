@@ -60,11 +60,12 @@ struct v4l2_pix_format {
 };
 struct v4l2_format {
   uint32_t type;
-  union {
+  _Alignas(void *) union {
     struct v4l2_pix_format pix;
     uint8_t raw_data[200];
   } fmt;
 };
+_Static_assert(sizeof(void *) != 8 || sizeof(struct v4l2_format) == 208, "v4l2_format 64-bit ABI mismatch");
 #define VIDIOC_S_FMT _IOWR('V', 5, struct v4l2_format)
 #endif
 #endif
@@ -82,6 +83,10 @@ static void copy_cstr(const uint8_t *p, uint64_t n, char *dst, size_t cap) {
 static void set_nonblock(int fd) {
   int f = fcntl(fd, F_GETFL, 0);
   if (f >= 0) fcntl(fd, F_SETFL, f | O_NONBLOCK);
+}
+static void set_cloexec(int fd) {
+  int f = fcntl(fd, F_GETFD, 0);
+  if (f >= 0) fcntl(fd, F_SETFD, f | FD_CLOEXEC);
 }
 static int poll_fd(int fd, short ev, uint64_t ms) {
   struct pollfd p = { fd, ev, 0 };
@@ -115,6 +120,7 @@ uint64_t luna_proc_spawn(uint64_t seq, const uint8_t *cmd, uint64_t cmd_len,
   int p_in[2], p_out[2];
   if (pipe(p_in) != 0) return 0;
   if (pipe(p_out) != 0) { close(p_in[0]); close(p_in[1]); return 0; }
+  set_cloexec(p_in[0]); set_cloexec(p_in[1]); set_cloexec(p_out[0]); set_cloexec(p_out[1]);
   pid_t pid = fork();
   if (pid < 0) { close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]); return 0; }
   if (pid == 0) {
@@ -124,6 +130,9 @@ uint64_t luna_proc_spawn(uint64_t seq, const uint8_t *cmd, uint64_t cmd_len,
   }
   close(p_in[0]); close(p_out[1]);
   set_nonblock(p_in[1]); set_nonblock(p_out[0]);
+#ifdef F_SETNOSIGPIPE
+  fcntl(p_in[1], F_SETNOSIGPIPE, 1);
+#endif
   pthread_mutex_lock(&g_shim_mu);
   uint64_t handle = 0;
   for (int i = 0; i < MAX_PROCS; i++) {
@@ -198,8 +207,21 @@ uint64_t luna_proc_wait(uint64_t seq, uint64_t h, uint64_t kill_first) {
   if (kill_first) {
     if (in_fd >= 0) close(in_fd);
     if (out_fd >= 0) close(out_fd);
-    int st = 0; pid_t r = waitpid(pid, &st, WNOHANG);
-    if (r == 0) { kill(pid, SIGTERM); r = waitpid(pid, &st, 0); }
+    int st = 0; pid_t r;
+    do { r = waitpid(pid, &st, WNOHANG); } while (r < 0 && errno == EINTR);
+    if (r == 0) {
+      kill(pid, SIGTERM);
+      for (int i = 0; i < 20; i++) {
+        struct timespec ts = { 0, 10000000L };
+        nanosleep(&ts, NULL);
+        do { r = waitpid(pid, &st, WNOHANG); } while (r < 0 && errno == EINTR);
+        if (r != 0) break;
+      }
+      if (r == 0) {
+        kill(pid, SIGKILL);
+        do { r = waitpid(pid, &st, 0); } while (r < 0 && errno == EINTR);
+      }
+    }
     if (r <= 0) return 1ULL;
     if (WIFEXITED(st)) return (uint64_t)WEXITSTATUS(st);
     return WIFSIGNALED(st) ? (uint64_t)(128 + WTERMSIG(st)) : 1ULL;
@@ -231,7 +253,7 @@ static uint64_t find_exec(const char *env_var, const char *bin, const char **can
   for (char *tok = copy, *colon = NULL; tok && *tok; tok = colon ? colon + 1 : NULL) {
     if ((colon = strchr(tok, ':'))) *colon = '\0';
     int n = snprintf(full, sizeof(full), "%s/%s", tok, bin);
-    if (n > 0 && (size_t)n <= (size_t)cap && access(full, X_OK) == 0) { memcpy(out, full, (size_t)n); return (uint64_t)n; }
+    if (n > 0 && (size_t)n < sizeof(full) && (size_t)n <= (size_t)cap && access(full, X_OK) == 0) { memcpy(out, full, (size_t)n); return (uint64_t)n; }
   }
   return 0;
 }
@@ -270,7 +292,7 @@ uint64_t luna_net_list_adapters(uint64_t seq, uint8_t *out_buf, uint64_t cap) {
     inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
     char line[192];
     int n = snprintf(line, sizeof(line), "%u|%s|%s\n", idx, ifa->ifa_name, ip);
-    if (n > 0 && pos + (size_t)n <= (size_t)cap) {
+    if (n > 0 && (size_t)n < sizeof(line) && pos + (size_t)n <= (size_t)cap) {
       memcpy(out_buf + pos, line, (size_t)n);
       pos += (size_t)n;
     }
@@ -297,9 +319,13 @@ uint64_t luna_net_connect_pinned(uint64_t seq, const uint8_t *host, uint64_t hos
   }
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return 0;
+  set_cloexec(fd);
   int one = 1, rcvbuf = 2 * 1024 * 1024;
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
   setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof(rcvbuf));
+#ifdef SO_NOSIGPIPE
+  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
 #if defined(__APPLE__) && defined(SO_NET_SERVICE_TYPE)
   int svc = NET_SERVICE_TYPE_VI; setsockopt(fd, SOL_SOCKET, SO_NET_SERVICE_TYPE, &svc, sizeof(svc));
 #endif
@@ -334,7 +360,11 @@ uint64_t luna_net_send_pinned(uint64_t seq, uint64_t h, const uint8_t *buf, uint
   if (h == 0 || h > MAX_SOCKS) return LUNA_ERR;
   pthread_mutex_lock(&g_shim_mu); int fd = g_socks[h - 1].used ? g_socks[h - 1].fd : -1; pthread_mutex_unlock(&g_shim_mu);
   if (fd < 0) return LUNA_ERR;
-  ssize_t n = send(fd, buf, (size_t)len, 0);
+  int sflags = 0;
+#ifdef MSG_NOSIGNAL
+  sflags = MSG_NOSIGNAL;
+#endif
+  ssize_t n = send(fd, buf, (size_t)len, sflags);
   if (n >= 0) return (uint64_t)n;
   return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? LUNA_AGAIN : LUNA_ERR;
 }
@@ -376,7 +406,7 @@ typedef struct {
   int64_t writerStartMs;
 } luna_ring_hdr_t;
 
-typedef struct { int used, fd; uint8_t *base; size_t total_size; uint32_t frame_bytes, slots; int64_t seq; char name[128]; } luna_shm_t;
+typedef struct { int used, fd; uint8_t *base; size_t total_size; uint32_t frame_bytes, slots; int64_t seq; dev_t shm_dev; ino_t shm_ino; char name[128]; } luna_shm_t;
 static luna_shm_t g_shms[MAX_SHMS];
 
 static void normalize_shm_name(const uint8_t *name, uint64_t len, char *out, size_t cap) {
@@ -387,27 +417,32 @@ static void normalize_shm_name(const uint8_t *name, uint64_t len, char *out, siz
 uint64_t luna_shm_create(uint64_t seq, const uint8_t *name, uint64_t name_len,
                          uint32_t width, uint32_t height, uint32_t stride, uint32_t slots) {
   (void)seq;
-  if (!name || name_len == 0 || width == 0 || height == 0 || slots == 0) return 0;
+  if (!name || name_len == 0 || width < 2 || height < 2 || (height & 1U) != 0 ||
+      width > 16384 || height > 16384 || stride > 16384 || slots < 2 || slots > 64) return 0;
   if (stride < width) stride = width;
   uint64_t fb = ((uint64_t)stride * (uint64_t)height * 3ULL) / 2ULL;
   uint64_t total = LUNA_RING_HDR + fb * (uint64_t)slots;
   if (total > 512ULL * 1024ULL * 1024ULL) return 0;
   char shm_name[128]; normalize_shm_name(name, name_len, shm_name, sizeof(shm_name));
   shm_unlink(shm_name);
-  int fd = shm_open(shm_name, O_CREAT | O_RDWR, 0644);
+  int fd = shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, 0600);
+  if (fd < 0 && errno == EEXIST) { shm_unlink(shm_name); fd = shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, 0600); }
   if (fd < 0) return 0;
+  set_cloexec(fd);
   if (ftruncate(fd, (off_t)total) != 0) { close(fd); shm_unlink(shm_name); return 0; }
+  struct stat st; dev_t sdev = 0; ino_t sino = 0;
+  if (fstat(fd, &st) == 0) { sdev = st.st_dev; sino = st.st_ino; }
   uint8_t *base = (uint8_t *)mmap(NULL, (size_t)total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
   if (base == MAP_FAILED) { close(fd); shm_unlink(shm_name); return 0; }
   memset(base, 0, LUNA_RING_HDR);
   luna_ring_hdr_t *hdr = (luna_ring_hdr_t *)base;
   *hdr = (luna_ring_hdr_t){ (int32_t)LUNA_RING_MAGIC, 2, (int32_t)width, (int32_t)height, (int32_t)stride, (int32_t)fb, (int32_t)slots, 0, 0, 0, 0, (int32_t)getpid(), 0, (int64_t)luna_wall_ms(0) };
-  atomic_thread_fence(memory_order_release);
+  __atomic_store_n(&hdr->writeSeq, 0, __ATOMIC_RELEASE);
   pthread_mutex_lock(&g_shim_mu);
   uint64_t handle = 0;
   for (int i = 0; i < MAX_SHMS; i++) {
     if (!g_shms[i].used) {
-      g_shms[i] = (luna_shm_t){ 1, fd, base, (size_t)total, (uint32_t)fb, slots, 0, {0} };
+      g_shms[i] = (luna_shm_t){ 1, fd, base, (size_t)total, (uint32_t)fb, slots, 0, sdev, sino, {0} };
       snprintf(g_shms[i].name, sizeof(g_shms[i].name), "%s", shm_name);
       handle = (uint64_t)(i + 1); break;
     }
@@ -426,7 +461,6 @@ uint64_t luna_shm_write_frame(uint64_t seq, uint64_t h, const uint8_t *nv12, uin
   uint8_t *base = g_shms[h - 1].base;
   uint32_t fb = g_shms[h - 1].frame_bytes, slots = g_shms[h - 1].slots;
   int64_t next_seq = ++g_shms[h - 1].seq;
-  pthread_mutex_unlock(&g_shim_mu);
   uint32_t slot = (uint32_t)((next_seq - 1) % (int64_t)slots);
   uint8_t *dst = base + LUNA_RING_HDR + (size_t)slot * (size_t)fb;
   size_t copy_n = (size_t)len < (size_t)fb ? (size_t)len : (size_t)fb;
@@ -434,8 +468,8 @@ uint64_t luna_shm_write_frame(uint64_t seq, uint64_t h, const uint8_t *nv12, uin
   if (copy_n < (size_t)fb) memset(dst + copy_n, 0, (size_t)fb - copy_n);
   luna_ring_hdr_t *hdr = (luna_ring_hdr_t *)base;
   hdr->timestampMs = (int64_t)timestamp_ms; hdr->frameIndex = (int64_t)frame_index;
-  atomic_thread_fence(memory_order_release);
-  hdr->writeSeq = next_seq;
+  __atomic_store_n(&hdr->writeSeq, next_seq, __ATOMIC_RELEASE);
+  pthread_mutex_unlock(&g_shim_mu);
   return (uint64_t)next_seq;
 }
 
@@ -445,11 +479,14 @@ uint64_t luna_shm_read_seq(uint64_t seq, const uint8_t *name, uint64_t name_len)
   char shm_name[128]; normalize_shm_name(name, name_len, shm_name, sizeof(shm_name));
   int fd = shm_open(shm_name, O_RDONLY, 0);
   if (fd < 0) return 0;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || st.st_size < (off_t)LUNA_RING_HDR) { close(fd); return 0; }
   uint8_t *base = (uint8_t *)mmap(NULL, LUNA_RING_HDR, PROT_READ, MAP_SHARED, fd, 0);
   close(fd);
   if (base == MAP_FAILED) return 0;
   const luna_ring_hdr_t *hdr = (const luna_ring_hdr_t *)base;
-  uint64_t wseq = (hdr->magic == (int32_t)LUNA_RING_MAGIC && hdr->writeSeq > 0) ? (uint64_t)hdr->writeSeq : 0ULL;
+  int64_t raw_seq = __atomic_load_n(&hdr->writeSeq, __ATOMIC_ACQUIRE);
+  uint64_t wseq = (hdr->magic == (int32_t)LUNA_RING_MAGIC && raw_seq > 0) ? (uint64_t)raw_seq : 0ULL;
   munmap(base, LUNA_RING_HDR);
   return wseq;
 }
@@ -461,15 +498,15 @@ uint64_t luna_shm_read_latest(uint64_t seq, uint64_t h, uint8_t *out, uint64_t c
   if (!g_shms[h - 1].used) { pthread_mutex_unlock(&g_shim_mu); return 0; }
   uint8_t *base = g_shms[h - 1].base; uint32_t fb = g_shms[h - 1].frame_bytes, slots = g_shms[h - 1].slots;
   pthread_mutex_unlock(&g_shim_mu);
-  if ((uint64_t)fb > cap || slots == 0) return 0;
+  if ((uint64_t)fb > cap || slots < 2) return 0;
   const luna_ring_hdr_t *hdr = (const luna_ring_hdr_t *)base;
   for (int tries = 0; tries < 4; tries++) {
-    int64_t s1 = hdr->writeSeq;
-    atomic_thread_fence(memory_order_acquire);
+    int64_t s1 = __atomic_load_n(&hdr->writeSeq, __ATOMIC_ACQUIRE);
     if (s1 <= 0) return 0;
     memcpy(out, base + LUNA_RING_HDR + (size_t)((uint32_t)((s1 - 1) % (int64_t)slots)) * (size_t)fb, (size_t)fb);
     atomic_thread_fence(memory_order_acquire);
-    if (hdr->writeSeq == s1) return (uint64_t)fb;
+    int64_t s2 = __atomic_load_n(&hdr->writeSeq, __ATOMIC_ACQUIRE);
+    if (s2 == s1) return (uint64_t)fb;
   }
   return 0;
 }
@@ -480,7 +517,16 @@ uint64_t luna_shm_close(uint64_t seq, uint64_t h, uint64_t unlink_shm) {
   pthread_mutex_lock(&g_shim_mu);
   if (g_shms[h - 1].used) {
     munmap(g_shms[h - 1].base, g_shms[h - 1].total_size); close(g_shms[h - 1].fd);
-    if (unlink_shm) shm_unlink(g_shms[h - 1].name);
+    if (unlink_shm) {
+      int chk = shm_open(g_shms[h - 1].name, O_RDONLY, 0);
+      if (chk >= 0) {
+        struct stat st;
+        if (fstat(chk, &st) == 0 && (g_shms[h - 1].shm_ino == 0 || (st.st_dev == g_shms[h - 1].shm_dev && st.st_ino == g_shms[h - 1].shm_ino))) {
+          shm_unlink(g_shms[h - 1].name);
+        }
+        close(chk);
+      }
+    }
     g_shms[h - 1].used = 0;
   }
   pthread_mutex_unlock(&g_shim_mu);
@@ -497,9 +543,10 @@ static int g_v4l2_fds[MAX_V4L2], g_v4l2_used[MAX_V4L2];
 uint64_t luna_v4l2_open(uint64_t seq, const uint8_t *dev, uint64_t dev_len, uint32_t width, uint32_t height) {
   (void)seq;
 #ifdef __linux__
-  if (!dev || dev_len == 0 || width == 0 || height == 0) return 0;
+  if (!dev || dev_len == 0 || width == 0 || height == 0 || width > 16384 || height > 16384) return 0;
   char path[256]; copy_cstr(dev, dev_len, path, sizeof(path));
   int fd = open(path, O_RDWR); if (fd < 0) return 0;
+  set_cloexec(fd);
   struct v4l2_format fmt; memset(&fmt, 0, sizeof(fmt));
   fmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT; fmt.fmt.pix.width = width; fmt.fmt.pix.height = height;
   fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_NV12; fmt.fmt.pix.field = V4L2_FIELD_NONE;
@@ -568,6 +615,7 @@ uint64_t luna_file_write_abs(uint64_t seq, const uint8_t *path, uint64_t path_le
   size_t plen = strlen(pbuf); int is_creds = (plen >= 6 && strcmp(pbuf + plen - 6, ".creds") == 0);
   int fd = open(pbuf, O_WRONLY | O_CREAT | O_TRUNC, is_creds ? 0600 : 0644);
   if (fd < 0) return LUNA_ERR;
+  set_cloexec(fd);
   if (is_creds) fchmod(fd, 0600);
   size_t off = 0;
   while (off < (size_t)data_len) {
@@ -583,6 +631,7 @@ uint64_t luna_file_read_abs(uint64_t seq, const uint8_t *path, uint64_t path_len
   (void)seq; if (!path || path_len == 0 || !out || cap == 0) return LUNA_ERR;
   char pbuf[1024]; copy_cstr(path, path_len, pbuf, sizeof(pbuf));
   int fd = open(pbuf, O_RDONLY); if (fd < 0) return LUNA_ERR;
+  set_cloexec(fd);
   size_t off = 0;
   while (off < (size_t)cap) {
     ssize_t n = read(fd, out + off, (size_t)cap - off);

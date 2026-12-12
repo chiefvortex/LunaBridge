@@ -50,8 +50,12 @@ fun HttpServerState.pollRequests(&mut this, net: &mut Net, nowMs: U64): Buf<Pend
     accCount = accCount + 1u32
     val ch = net.acceptNonBlock(this.listenHandle)
     if (ch == netAgain || ch == 0u64 || ch == fsFail) { break }
-    val _ = net.setNonBlock(ch)
-    nextClients.push(HttpClientConn(ch, Bytes(), nowMs))
+    if (nextClients.len >= 32u64) {
+      val _cl = net.close(ch)
+    } else {
+      val _ = net.setNonBlock(ch)
+      nextClients.push(HttpClientConn(ch, Bytes(), nowMs))
+    }
   }
 
   var surviving = Buf<HttpClientConn>()
@@ -67,14 +71,18 @@ fun HttpServerState.pollRequests(&mut this, net: &mut Net, nowMs: U64): Buf<Pend
       buf.append(rbuf.sub(0u64, n))
     }
 
-    val parsed = parseHttpRequest(buf)
-    if (parsed != null) {
-      ready.push(PendingHttpReq(c.handle, parsed))
-      // Request handled once we reply and close in caller
-    } else if (!closed && nowMs -% c.startedMs < 4000u64 && buf.len < 65536u64) {
-      surviving.push(HttpClientConn(c.handle, buf, c.startedMs))
-    } else {
+    if (buf.len > 131072u64) {
       val _ = net.close(c.handle)
+    } else {
+      val parsed = parseHttpRequest(buf)
+      if (parsed != null) {
+        ready.push(PendingHttpReq(c.handle, parsed))
+        // Request handled once we reply and close in caller
+      } else if (!closed && nowMs -% c.startedMs < 4000u64 && buf.len < 65536u64) {
+        surviving.push(HttpClientConn(c.handle, buf, c.startedMs))
+      } else {
+        val _ = net.close(c.handle)
+      }
     }
   }
   this = HttpServerState(this.listenHandle, this.port, surviving)
@@ -86,7 +94,7 @@ fun httpReplyAndClose(net: &mut Net, clientHandle: U64, resp: &HttpResponse) {
   var sent = 0u64
   var retries = 0u32
   var seq = seqNew()
-  while (sent < wire.len && retries < 1000u32) decreases (wire.len - sent + 1000u64 - retries.toU64()) {
+  while (sent < wire.len && retries < 4000u32) decreases (wire.len - sent + 4000u64 - retries.toU64()) {
     val n = net.send(clientHandle, wire.sub(sent, wire.len - sent))
     if (n == netAgain) {
       retries = retries + 1u32

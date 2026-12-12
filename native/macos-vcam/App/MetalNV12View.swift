@@ -41,7 +41,12 @@ struct MetalNV12View: NSViewRepresentable {
         var grade: PictureGrade
         private var queue: MTLCommandQueue?
         private var pipeline: MTLRenderPipelineState?
-        private var texY, texUV: MTLTexture?
+        private var texY: [MTLTexture?] = [nil, nil]
+        private var texUV: [MTLTexture?] = [nil, nil]
+        private var texSlot = 0
+        private var activeSlot = 0
+        private let frameSem = DispatchSemaphore(value: 2)
+        private var stagingBuf = Data()
         private var texW = 0, texH = 0, fpsFrameCount = 0
         private var lastWrittenSeq: Int64 = -1
         private var fpsWindowStart: CFTimeInterval = CACurrentMediaTime()
@@ -128,23 +133,39 @@ struct MetalNV12View: NSViewRepresentable {
         }
 
         func draw(in view: MTKView) {
-            guard let device = view.device, let queue, let pipeline else { return }
-            var streamCopy: Data?
-            let wantMjpeg = MjpegStreamServer.shared.hasStreamClients
-            if let meta = reader.readPacedPointer(lastKnownSeq: lastWrittenSeq, { meta, base in
-                if texW != meta.width || texH != meta.height || texY == nil {
-                    texW = meta.width; texH = meta.height
-                    let yDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: texW, height: texH, mipmapped: false)
-                    let uvDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: texW / 2, height: texH / 2, mipmapped: false)
-                    yDesc.usage = .shaderRead; uvDesc.usage = .shaderRead
-                    texY = device.makeTexture(descriptor: yDesc); texUV = device.makeTexture(descriptor: uvDesc)
-                }
+            guard let device = view.device, let queue, pipeline != nil else { return }
+            var stagedMeta: RingReader.FrameMetadata?
+            if reader.readPacedPointer(lastKnownSeq: lastWrittenSeq, { meta, base in
+                guard meta.width >= 2, meta.height >= 2, meta.height % 2 == 0,
+                      meta.stride >= meta.width,
+                      meta.stride * meta.height + meta.stride * (meta.height / 2) <= meta.frameBytes else { return }
+                if stagingBuf.count != meta.frameBytes { stagingBuf = Data(count: meta.frameBytes) }
+                stagingBuf.withUnsafeMutableBytes { if let dst = $0.baseAddress { memcpy(dst, base, meta.frameBytes) } }
+                stagedMeta = meta
+            }) != nil, let meta = stagedMeta, stagingBuf.count >= meta.frameBytes {
+                let wantMjpeg = MjpegStreamServer.shared.hasStreamClients
+                let acquireOk = frameSem.wait(timeout: .now() + .milliseconds(16)) == .success
+                let slot = acquireOk ? texSlot : activeSlot
+                if acquireOk { texSlot = (texSlot + 1) % 2; activeSlot = slot }
+
                 let w = meta.width, h = meta.height, stride = meta.stride
-                updateSmoothGain(base: base, w: w, h: h, stride: stride)
-                texY?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: stride)
-                texUV?.replace(region: MTLRegionMake2D(0, 0, w / 2, h / 2), mipmapLevel: 0, withBytes: base.advanced(by: stride * h), bytesPerRow: stride)
-                if wantMjpeg { streamCopy = Data(bytes: base, count: meta.frameBytes) }
-            }) {
+                if texW != w || texH != h || texY[slot] == nil {
+                    texW = w; texH = h
+                    let yDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: w, height: h, mipmapped: false)
+                    let uvDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: w / 2, height: h / 2, mipmapped: false)
+                    yDesc.usage = .shaderRead; uvDesc.usage = .shaderRead
+                    for s in 0..<2 {
+                        texY[s] = device.makeTexture(descriptor: yDesc)
+                        texUV[s] = device.makeTexture(descriptor: uvDesc)
+                    }
+                }
+                let copyForMjpeg = wantMjpeg ? Data(stagingBuf.prefix(meta.frameBytes)) : nil
+                stagingBuf.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    updateSmoothGain(base: base, w: w, h: h, stride: stride)
+                    texY[slot]?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: stride)
+                    texUV[slot]?.replace(region: MTLRegionMake2D(0, 0, w / 2, h / 2), mipmapLevel: 0, withBytes: base.advanced(by: stride * h), bytesPerRow: stride)
+                }
                 lastWrittenSeq = meta.writeSeq
                 fpsFrameCount += 1
                 let now = CACurrentMediaTime(), elapsed = now - fpsWindowStart
@@ -154,14 +175,27 @@ struct MetalNV12View: NSViewRepresentable {
                     let report = onRenderedFPS
                     DispatchQueue.main.async { report(measured) }
                 }
-                if let copy = streamCopy {
-                    MjpegStreamServer.shared.publishNV12(copy, width: meta.width, height: meta.height, stride: meta.stride, mirror: grade.mirrorHorizontal, device: device)
+                if let copy = copyForMjpeg {
+                    MjpegStreamServer.shared.publishNV12(copy, width: w, height: h, stride: stride, mirror: grade.mirrorHorizontal, device: device)
                 }
+
+                guard let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
+                      let cmd = queue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else {
+                    if acquireOk { frameSem.signal() }
+                    return
+                }
+                drawTextures(yTex: texY[slot], uvTex: texUV[slot], view: view, enc: enc, cmd: cmd, drawable: drawable, releaseSem: acquireOk ? frameSem : nil)
+                return
             }
 
             guard let rpd = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
                   let cmd = queue.makeCommandBuffer(), let enc = cmd.makeRenderCommandEncoder(descriptor: rpd) else { return }
-            if let texY, let texUV {
+            let slot = activeSlot
+            drawTextures(yTex: texY[slot], uvTex: texUV[slot], view: view, enc: enc, cmd: cmd, drawable: drawable, releaseSem: nil)
+        }
+
+        private func drawTextures(yTex: MTLTexture?, uvTex: MTLTexture?, view: MTKView, enc: MTLRenderCommandEncoder, cmd: MTLCommandBuffer, drawable: CAMetalDrawable, releaseSem: DispatchSemaphore?) {
+            if let pipeline, let yTex, let uvTex {
                 var sc = aspectScale(viewSize: view.drawableSize)
                 var u = GradeUniforms(
                     smoothGain: grade.smoothLighting ? smoothedGain : 1.0, exposure: grade.exposure, contrast: grade.contrast,
@@ -171,12 +205,14 @@ struct MetalNV12View: NSViewRepresentable {
                 enc.setRenderPipelineState(pipeline)
                 enc.setVertexBytes(&sc, length: MemoryLayout<SIMD2<Float>>.size, index: 0)
                 enc.setVertexBytes(&u, length: MemoryLayout<GradeUniforms>.size, index: 1)
-                enc.setFragmentTexture(texY, index: 0)
-                enc.setFragmentTexture(texUV, index: 1)
+                enc.setFragmentTexture(yTex, index: 0)
+                enc.setFragmentTexture(uvTex, index: 1)
                 enc.setFragmentBytes(&u, length: MemoryLayout<GradeUniforms>.size, index: 0)
                 enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
-            enc.endEncoding(); cmd.present(drawable); cmd.commit()
+            enc.endEncoding()
+            if let sem = releaseSem { cmd.addCompletedHandler { _ in sem.signal() } }
+            cmd.present(drawable); cmd.commit()
         }
     }
 }

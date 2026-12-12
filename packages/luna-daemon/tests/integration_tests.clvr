@@ -125,6 +125,17 @@ fun main(io: Io) {
   val parsed = parseHttpRequest(rawReq)
   assertTrue(err, parsed != null && parsed.method == "POST" && parsed.path == "/api/zoom", b"parseHttpRequest failed")
 
+  val wrapReq = parseHttpRequest(b"POST /api/zoom HTTP/1.1\r\nHost: 127.0.0.1:8421\r\nContent-Length: 18446744073709551570\r\n\r\n")
+  val csrfOrigin = parseHttpRequest(b"POST /api/sleep HTTP/1.1\r\nHost: 127.0.0.1:8421\r\nOrigin: https://evil.example\r\n\r\n")
+  val csrfHost = parseHttpRequest(b"GET /api/wifi/current HTTP/1.1\r\nHost: evil.example:8421\r\n\r\n")
+  val csrfPlain = parseHttpRequest(b"POST /api/sleep HTTP/1.1\r\nHost: 127.0.0.1:8421\r\nContent-Type: text/plain\r\n\r\n")
+  assertTrue(err, wrapReq != null && wrapReq.method == "TOO_LARGE", b"Content-Length u64 wrap guard")
+  assertTrue(err, csrfOrigin != null && csrfOrigin.method == "FORBIDDEN", b"cross-origin Origin guard")
+  assertTrue(err, csrfHost != null && csrfHost.method == "FORBIDDEN", b"Host rebinding guard")
+  assertTrue(err, csrfPlain != null && csrfPlain.method == "FORBIDDEN", b"CORS simple text/plain POST guard")
+  val respEnc = encodeHttpResponse(httpNotModified())
+  assertTrue(err, findBytes(respEnc, b"Access-Control-Allow-Origin", 0u64) == 0xFFFFFFFFFFFFFFFFu64, b"wildcard CORS header still present")
+
   var seq = seqNew()
   var eng = engineStart(seq, defaultDaemonConfig())
 

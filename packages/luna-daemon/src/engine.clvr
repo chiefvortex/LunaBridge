@@ -308,6 +308,9 @@ private fun stopTrackingCmd(link: &mut CameraLinkState, seq: &mut SeqGen) {
 }
 
 fun DaemonEngine.handleHttp(&mut this, seq: &mut SeqGen, rng: &mut Rng, req: &HttpRequest): HttpResponse {
+  if (req.method == "FORBIDDEN") { return HttpResponse(403u32, "application/json", copyBytes(b"{\"ok\":false,\"error\":\"forbidden\"}")) }
+  if (req.method == "TOO_LARGE") { return HttpResponse(413u32, "application/json", copyBytes(b"{\"ok\":false,\"error\":\"payload_too_large\"}")) }
+  if (req.method == "BAD") { return HttpResponse(400u32, "application/json", copyBytes(b"{\"ok\":false,\"error\":\"bad_request\"}")) }
   if (req.method == "GET" && (req.path == "/" || req.path == "/index.html")) {
     return httpHtmlOk(b"<!doctype html><html><body style='background:#0a0a0c;color:#f3f4f6;font-family:sans-serif;padding:24px'><h2>LunaBridge Daemon Running</h2><p>Control API active on <a href='/api/status' style='color:#e8661a'>/api/status</a>. Launch the native LunaBridge macOS app for live Metal preview.</p></body></html>")
   }

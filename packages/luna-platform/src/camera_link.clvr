@@ -102,6 +102,11 @@ fun CameraLinkState.connectAndStart(
   _b = this.sendCommand(seq, CMD_REQUEST_WAKEUP, gimbalRequestWakeupBody()); _b = this.sendCommand(seq, CMD_WAKE_GIMBAL, gimbalWakeBody())
   _s = luna_sleep_ms(seq.next(), 300u64)
   val okLive = this.sendCommand(seq, CMD_START_LIVE, lunaLiveStartBody())
+  if (!okLive) {
+    val _cl = luna_net_close_pinned(seq.next(), h)
+    this = this.copy(connected = false, sockHandle = 0u64, liveStarted = false)
+    return false
+  }
   _s = luna_sleep_ms(seq.next(), 450u64)
   _b = this.sendCommand(seq, CMD_GIMBAL_CONTROL, gimbalBackCenterBody()); _b = this.sendCommand(seq, CMD_STREAM_IFRAME, Bytes())
   _b = this.sendCommand(seq, CMD_GET_STORAGE, buildGetStorageBody(CARD_LOC_CAMERA_SD))

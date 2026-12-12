@@ -41,9 +41,11 @@ private fun parseBatteryInnerWithFallback(buf: &Bytes, prev: &LunaBatteryInfo, a
   var pct = prev.percent
   if (lvlOpt != null) {
     pct = if (scale > 0u64) {
-      ((lvlOpt *% 100u64 +% scale / 2u64) / scale).truncI32()
+      if (lvlOpt >= scale) { 100i32 }
+      else if (scale > 1000000000u64) { (lvlOpt / (scale / 100u64)).truncI32() }
+      else { ((lvlOpt *% 100u64 +% scale / 2u64) / scale).truncI32() }
     } else {
-      lvlOpt.truncI32()
+      if (lvlOpt >= 100u64) { 100i32 } else { lvlOpt.truncI32() }
     }
     if (pct < 0i32) { pct = 0i32 }
     if (pct > 100i32) { pct = 100i32 }
@@ -93,7 +95,7 @@ fun tryParseChargeboxBattery(payload: &Bytes, prev: &LunaBatteryInfo): (LunaBatt
   val connState = protoGetVarintField(buf, 1u32) ?: 0u64
   val usbState = protoGetVarintField(buf, 4u32) ?: 0u64
   val bSub = protoGetBytesField(buf, 2u32)
-  var bat = if (bSub != null) { parseBatteryInnerWithFallback(bSub, prev, true) } else { parseBatteryInnerWithFallback(buf, prev, true) }
+  var bat = if (bSub != null) { parseBatteryInnerWithFallback(bSub, prev, true) } else { LunaBatteryInfo(false, prev.percent, prev.temperatureC, prev.onAdapter) }
   if (usbState == 2u64) {
     bat = LunaBatteryInfo(true, bat.percent, bat.temperatureC, true)
   }

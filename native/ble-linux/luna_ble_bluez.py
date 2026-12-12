@@ -16,8 +16,13 @@ WRITE_UUID = "0000be81-0000-1000-8000-00805f9b34fb"
 NOTIFY_UUID = "0000be82-0000-1000-8000-00805f9b34fb"
 
 
+def sanitize_token(s: str) -> str:
+    return s.replace("\r", "_").replace("\n", "_").replace("\t", "_").replace(" ", "_")
+
+
 def emit(line: str) -> None:
-    sys.stdout.write(line + "\n")
+    clean = line.replace("\r", " ").replace("\n", " ")
+    sys.stdout.write(clean + "\n")
     sys.stdout.flush()
 
 
@@ -50,39 +55,42 @@ async def main() -> int:
             cmd = parts[0].upper()
             arg = parts[1] if len(parts) > 1 else ""
 
-            if cmd == "SCAN":
-                secs = float(arg) if arg else 6.0
-                devices = await BleakScanner.discover(timeout=max(0.5, secs), return_adv=True)
-                for dev, adv in devices.values():
-                    uuids = [u.lower() for u in (adv.service_uuids or [])]
-                    name = (adv.local_name or dev.name or "Luna").replace(" ", "_")
-                    if SERVICE_UUID in uuids or "luna" in name.lower():
-                        rssi = adv.rssi if adv.rssi is not None else -90
-                        emit(f"FOUND {dev.address} {rssi} {name}")
-                emit("SCAN_DONE")
+            try:
+                if cmd == "SCAN":
+                    secs = float(arg) if arg else 6.0
+                    devices = await BleakScanner.discover(timeout=max(0.5, secs), return_adv=True)
+                    for dev, adv in devices.values():
+                        uuids = [u.lower() for u in (adv.service_uuids or [])]
+                        name = sanitize_token(adv.local_name or dev.name or "Luna")
+                        if SERVICE_UUID in uuids or "luna" in name.lower():
+                            rssi = adv.rssi if adv.rssi is not None else -90
+                            emit(f"FOUND {dev.address} {rssi} {name}")
+                    emit("SCAN_DONE")
 
-            elif cmd == "CONNECT":
-                addr = arg.strip()
-                if client is not None and client.is_connected:
-                    await client.disconnect()
-                client = BleakClient(addr)
-                await client.connect()
-                await client.start_notify(NOTIFY_UUID, on_notify)
-                emit(f"CONNECTED {addr}")
+                elif cmd == "CONNECT":
+                    addr = arg.strip()
+                    if client is not None and client.is_connected:
+                        await client.disconnect()
+                    client = BleakClient(addr)
+                    await client.connect()
+                    await client.start_notify(NOTIFY_UUID, on_notify)
+                    emit(f"CONNECTED {addr}")
 
-            elif cmd == "WRITE":
-                if client is None or not client.is_connected:
-                    emit("ERROR not_connected")
-                    continue
-                payload = bytes.fromhex(arg.strip())
-                await client.write_gatt_char(WRITE_UUID, payload, response=False)
-                emit(f"WRITTEN {len(payload)}")
+                elif cmd == "WRITE":
+                    if client is None or not client.is_connected:
+                        emit("ERROR not_connected")
+                        continue
+                    payload = bytes.fromhex(arg.strip())
+                    await client.write_gatt_char(WRITE_UUID, payload, response=False)
+                    emit(f"WRITTEN {len(payload)}")
 
-            elif cmd == "QUIT":
-                break
+                elif cmd == "QUIT":
+                    break
 
-            else:
-                emit("ERROR unknown_cmd")
+                else:
+                    emit("ERROR unknown_cmd")
+            except Exception as exc:
+                emit("ERROR " + sanitize_token(str(exc) or exc.__class__.__name__))
     finally:
         if client is not None and client.is_connected:
             await client.disconnect()

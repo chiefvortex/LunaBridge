@@ -14,6 +14,7 @@ private final class LoopbackFrameClient {
     private var latest: Frame?
     private var lastSeq: UInt64 = 0
     private var inFlight = false
+    private var generation: UInt64 = 0
     private var pollTimer: DispatchSourceTimer?
     private let queue = DispatchQueue(label: "org.lunabridge.vcam.http", qos: .userInteractive)
 
@@ -39,7 +40,7 @@ private final class LoopbackFrameClient {
 
     func stop() {
         lock.lock()
-        let t = pollTimer; pollTimer = nil; latest = nil; lastSeq = 0
+        let t = pollTimer; pollTimer = nil; latest = nil; lastSeq = 0; generation &+= 1
         lock.unlock()
         t?.cancel()
     }
@@ -51,6 +52,7 @@ private final class LoopbackFrameClient {
         if inFlight { lock.unlock(); return }
         inFlight = true
         let since = lastSeq
+        let gen = generation
         lock.unlock()
         guard let url = URL(string: "\(baseURL)?since=\(since)") else { lock.lock(); inFlight = false; lock.unlock(); return }
         session.dataTask(with: url) { [weak self] data, resp, _ in
@@ -58,10 +60,16 @@ private final class LoopbackFrameClient {
             defer { self.lock.lock(); self.inFlight = false; self.lock.unlock() }
             guard let http = resp as? HTTPURLResponse, http.statusCode == 200, let data, data.count > 16 else { return }
             let w = Int(Self.u32(data, 0)), h = Int(Self.u32(data, 4)), seq = Self.u64(data, 8)
+            guard w >= 160, h >= 120, h % 2 == 0, w <= 4096, h <= 4096 else { return }
             let need = w * h * 3 / 2
-            guard w >= 160, h >= 120, data.count >= 16 + need else { return }
+            guard data.count >= 16 + need else { return }
             let nv12 = data.subdata(in: 16..<(16 + need))
-            self.lock.lock(); self.lastSeq = seq; self.latest = Frame(width: w, height: h, seq: seq, nv12: nv12); self.lock.unlock()
+            self.lock.lock()
+            if self.generation == gen {
+                self.lastSeq = seq
+                self.latest = Frame(width: w, height: h, seq: seq, nv12: nv12)
+            }
+            self.lock.unlock()
         }.resume()
     }
 
@@ -85,15 +93,20 @@ final class LunaStreamSource: NSObject, CMIOExtensionStreamSource {
         self.stream = CMIOExtensionStream(localizedName: name, streamID: streamID, direction: .source, clockType: .hostTime, source: self)
     }
 
+    var activeFormatIndex: Int = 0
     var formats: [CMIOExtensionStreamFormat] { streamFormats }
     var availableProperties: Set<CMIOExtensionProperty> { [.streamActiveFormatIndex, .streamFrameDuration] }
     func streamProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionStreamProperties {
         let p = CMIOExtensionStreamProperties(dictionary: [:])
-        if properties.contains(.streamActiveFormatIndex) { p.activeFormatIndex = 0 }
+        if properties.contains(.streamActiveFormatIndex) { p.activeFormatIndex = activeFormatIndex }
         if properties.contains(.streamFrameDuration) { p.frameDuration = CMTime(value: 1, timescale: 30) }
         return p
     }
-    func setStreamProperties(_ streamProperties: CMIOExtensionStreamProperties) throws {}
+    func setStreamProperties(_ streamProperties: CMIOExtensionStreamProperties) throws {
+        if let idx = streamProperties.activeFormatIndex, idx >= 0, idx < streamFormats.count {
+            activeFormatIndex = idx
+        }
+    }
     func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool { true }
     func startStream() throws { (device.source as? LunaDeviceSource)?.startStreaming() }
     func stopStream() throws { (device.source as? LunaDeviceSource)?.stopStreaming() }
@@ -112,14 +125,15 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     private var pool: CVPixelBufferPool?
     private var poolW = 0, poolH = 0
     private var cachedPB: CVPixelBuffer?
-    private var cachedSeq: UInt64 = 0
-    private let width = 1280, height = 960
+    private let dims: [(Int32, Int32)] = [(1280, 960), (1280, 720), (1920, 1080), (960, 960), (720, 1280)]
+    private var stagingBuf = Data()
+    private var cachedKey: (seq: UInt64, w: Int, h: Int) = (0, 0, 0)
+    private var width = 1280, height = 960
     private var formatDesc: CMVideoFormatDescription!
 
     init(localizedName: String) {
         super.init()
         device = CMIOExtensionDevice(localizedName: localizedName, deviceID: UUID(uuidString: "7B10B4A1-8E4E-42B7-A61A-4F0F2B901101")!, legacyDeviceID: nil, source: self)
-        let dims: [(Int32, Int32)] = [(1280, 960), (1280, 720), (1920, 1080), (960, 960), (720, 1280)]
         var allFormats: [CMIOExtensionStreamFormat] = []
         for (dw, dh) in dims {
             var fd: CMVideoFormatDescription?
@@ -158,6 +172,8 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
     }
 
     private func makePixelBuffer(width w: Int, height h: Int, stride s: Int, src: UnsafeRawPointer, byteCount: Int) -> CVPixelBuffer? {
+        guard w >= 2, h >= 2, h % 2 == 0, s >= w, w <= 4096, h <= 4096,
+              s * h + s * (h / 2) <= byteCount else { return nil }
         if pool == nil || poolW != w || poolH != h {
             let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h, kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
             pool = nil
@@ -179,52 +195,82 @@ final class LunaDeviceSource: NSObject, CMIOExtensionDeviceSource {
         return buf
     }
 
-    private func standby() -> CVPixelBuffer? {
-        if let ex = standbyBuffer { return ex }
+    private func standby(w: Int, h: Int) -> CVPixelBuffer? {
+        if let ex = standbyBuffer, CVPixelBufferGetWidth(ex) == w, CVPixelBufferGetHeight(ex) == h { return ex }
+        standbyBuffer = nil
         var pb: CVPixelBuffer?
-        CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary, &pb)
+        CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, [kCVPixelBufferIOSurfacePropertiesKey as String: [:]] as CFDictionary, &pb)
         if let buf = pb {
             CVPixelBufferLockBaseAddress(buf, [])
-            if let y = CVPixelBufferGetBaseAddressOfPlane(buf, 0) { memset(y, 20, CVPixelBufferGetBytesPerRowOfPlane(buf, 0) * height) }
-            if let uv = CVPixelBufferGetBaseAddressOfPlane(buf, 1) { memset(uv, 128, CVPixelBufferGetBytesPerRowOfPlane(buf, 1) * (height / 2)) }
+            if let y = CVPixelBufferGetBaseAddressOfPlane(buf, 0) { memset(y, 20, CVPixelBufferGetBytesPerRowOfPlane(buf, 0) * h) }
+            if let uv = CVPixelBufferGetBaseAddressOfPlane(buf, 1) { memset(uv, 128, CVPixelBufferGetBytesPerRowOfPlane(buf, 1) * (h / 2)) }
             CVPixelBufferUnlockBaseAddress(buf, [])
             standbyBuffer = buf
         }
         return standbyBuffer
     }
 
+    private func syncActiveFormat(width w: Int, height h: Int) {
+        if width == w && height == h { return }
+        width = w; height = h
+        if let idx = dims.firstIndex(where: { Int($0.0) == w && Int($0.1) == h }) {
+            streamSource.activeFormatIndex = idx
+            let p = CMIOExtensionStreamProperties(dictionary: [:])
+            p.activeFormatIndex = idx
+            streamSource.stream.notifyPropertiesChanged(p.propertiesDictionary)
+        }
+    }
+
     private func emitFrame() {
         var pb: CVPixelBuffer?
-        _ = ringReader.readPacedPointer { meta, ptr in
+        var stagedShm: RingReader.FrameMetadata?
+        if ringReader.readPacedPointer({ meta, ptr in
+            guard meta.width >= 2, meta.height >= 2, meta.height % 2 == 0,
+                  meta.stride >= meta.width,
+                  meta.stride * meta.height + meta.stride * (meta.height / 2) <= meta.frameBytes else { return }
+            if stagingBuf.count != meta.frameBytes { stagingBuf = Data(count: meta.frameBytes) }
+            stagingBuf.withUnsafeMutableBytes { if let dst = $0.baseAddress { memcpy(dst, ptr, meta.frameBytes) } }
+            stagedShm = meta
+        }) != nil, let meta = stagedShm, stagingBuf.count >= meta.frameBytes {
             let seq = UInt64(bitPattern: meta.writeSeq)
-            if seq != 0 && seq == self.cachedSeq, let ex = self.cachedPB { pb = ex }
-            else if let built = self.makePixelBuffer(width: meta.width, height: meta.height, stride: meta.stride, src: ptr, byteCount: meta.frameBytes) {
-                self.cachedSeq = seq; self.cachedPB = built; pb = built
+            if seq != 0 && cachedKey == (seq, meta.width, meta.height), let ex = cachedPB {
+                pb = ex
+            } else {
+                stagingBuf.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    if let built = makePixelBuffer(width: meta.width, height: meta.height, stride: meta.stride, src: base, byteCount: meta.frameBytes) {
+                        cachedKey = (seq, meta.width, meta.height); cachedPB = built; pb = built
+                        syncActiveFormat(width: meta.width, height: meta.height)
+                    }
+                }
             }
         }
         if pb == nil, let f = loopback.current() {
-            if f.seq != 0 && f.seq == cachedSeq, let ex = cachedPB { pb = ex }
+            if f.seq != 0 && cachedKey == (f.seq, f.width, f.height), let ex = cachedPB { pb = ex }
             else {
                 f.nv12.withUnsafeBytes { raw in
                     guard let base = raw.baseAddress else { return }
                     if let built = makePixelBuffer(width: f.width, height: f.height, stride: f.width, src: base, byteCount: raw.count) {
-                        cachedSeq = f.seq; cachedPB = built; pb = built
+                        cachedKey = (f.seq, f.width, f.height); cachedPB = built; pb = built
+                        syncActiveFormat(width: f.width, height: f.height)
                     }
                 }
             }
         }
         if pb == nil {
-            pb = cachedPB ?? standby()
+            pb = cachedPB ?? standby(w: width, h: height)
         }
         guard let buf = pb else { return }
-        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30), presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        let pts = CMClockGetTime(CMClockGetHostTimeClock())
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30), presentationTimeStamp: pts, decodeTimeStamp: .invalid)
         var desc = formatDesc
         if CVPixelBufferGetWidth(buf) != width || CVPixelBufferGetHeight(buf) != height {
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buf, formatDescriptionOut: &desc)
         }
         var sample: CMSampleBuffer?
         if let d = desc, CMSampleBufferCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buf, dataReady: true, makeDataReadyCallback: nil, refcon: nil, formatDescription: d, sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sbuf = sample {
-            streamSource.stream.send(sbuf, discontinuity: [], hostTimeInNanoseconds: UInt64(timing.presentationTimeStamp.seconds * 1_000_000_000))
+            let ns = UInt64(max(0, CMTimeConvertScale(pts, timescale: 1_000_000_000, method: .default).value))
+            streamSource.stream.send(sbuf, discontinuity: [], hostTimeInNanoseconds: ns)
         }
     }
 }

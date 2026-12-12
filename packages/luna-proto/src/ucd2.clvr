@@ -82,7 +82,7 @@ fun ucd2Encode(frameType: U8, sequence: U8, body: &Bytes): Bytes {
 }
 
 fun ucd2HasMagicAt(buf: &Bytes, off: U64): Bool {
-  if (off +% 4u64 > buf.len) { return false }
+  if (off > buf.len || buf.len - off < 4u64) { return false }
   buf[off] == 0x55u8 && buf[off +% 1u64] == 0x43u8 && buf[off +% 2u64] == 0x44u8 && buf[off +% 3u64] == 0x32u8
 }
 
@@ -94,7 +94,7 @@ fun ucd2TryRead(buf: &Bytes, off: U64): Ucd2ReadResult {
   if (!ucd2HasMagicAt(buf, off)) {
     return Ucd2ReadResult(Ucd2ReadStatus.InvalidFrame, empty, 0u64)
   }
-  if (buf[off +% 5u64] != UCD2_OUTER_HEADER_LEN.truncU8()) {
+  if (buf[off +% 4u64] != UCD2_VERSION || buf[off +% 5u64] != UCD2_OUTER_HEADER_LEN.truncU8()) {
     return Ucd2ReadResult(Ucd2ReadStatus.InvalidFrame, empty, 0u64)
   }
   val msgLen = (buf.getLe32(off +% 8u64) ?: 0u32).toU64()

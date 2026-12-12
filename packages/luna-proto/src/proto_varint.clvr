@@ -92,7 +92,9 @@ data ProtoTagRead(val ok: Bool, val field: U32, val wire: U8, val next: U64)
 fun protoReadTag(raw: &Bytes, off: U64): ProtoTagRead {
   val r = protoReadVarint(raw, off)
   if (!r.ok) { return ProtoTagRead(false, 0u32, 0u8, off) }
-  ProtoTagRead(true, (r.value >> 3).truncU32(), (r.value & 7u64).truncU8(), r.next)
+  val f = r.value >> 3
+  if (f == 0u64 || f >= 536870912u64) { return ProtoTagRead(false, 0u32, 0u8, off) }
+  ProtoTagRead(true, f.truncU32(), (r.value & 7u64).truncU8(), r.next)
 }
 
 data ProtoFloatRead(val ok: Bool, val value: F32, val next: U64)

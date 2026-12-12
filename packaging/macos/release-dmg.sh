@@ -24,6 +24,7 @@ TEAM_ID="${DEVELOPMENT_TEAM:-}"
 SIGN_ID="${SIGN_IDENTITY:-}"
 HOST_BUNDLE_ID="${LUNABRIDGE_HOST_BUNDLE_ID:-org.lunabridge.vcam}"
 HOST_PROFILE="${HOST_PROVISION_PROFILE:-}"
+ARCH_NAME="$(uname -m)"
 
 if [ -z "${TEAM_ID}" ] || [ -z "${SIGN_ID}" ]; then
   echo "Usage: DEVELOPMENT_TEAM=<TEAM_ID> SIGN_IDENTITY=\"Developer ID Application: ...\" [HOST_PROVISION_PROFILE=<path>] [NOTARY_PROFILE=<profile>] bash $0" >&2
@@ -48,7 +49,10 @@ for d in search_dirs:
             continue
         teams = pl.get("TeamIdentifier") or []
         ents = pl.get("Entitlements") or {}
-        if team_id in teams and pl.get("ProvisionsAllDevices") is True and ents.get("com.apple.application-identifier") == want_app_id:
+        if (team_id in teams
+                and pl.get("ProvisionsAllDevices") is True
+                and ents.get("com.apple.application-identifier") == want_app_id
+                and ents.get("com.apple.developer.system-extension.install") is True):
             print(path)
             sys.exit(0)
 PY
@@ -56,7 +60,7 @@ PY
 fi
 
 if [ -z "${HOST_PROFILE}" ] || [ ! -f "${HOST_PROFILE}" ]; then
-  echo "[release-dmg] Error: Developer ID provisioning profile for ${TEAM_ID}.${HOST_BUNDLE_ID} not found." >&2
+  echo "[release-dmg] Error: Developer ID provisioning profile with system-extension.install for ${TEAM_ID}.${HOST_BUNDLE_ID} not found." >&2
   echo "[release-dmg] Pass HOST_PROVISION_PROFILE=/path/to/LunaBridge_Developer_ID.provisionprofile" >&2
   exit 1
 fi
@@ -65,12 +69,14 @@ echo "[release-dmg] Building CleverLang & Swift native binaries..."
 cd "${REPO_ROOT}"
 make build vt-macos ble-macos wifi-macos
 
-echo "[release-dmg] Building Release LunaBridge.app cleanly (Team=${TEAM_ID}, BundleID=${HOST_BUNDLE_ID})..."
+echo "[release-dmg] Building Release LunaBridge.app (Arch=${ARCH_NAME}, Team=${TEAM_ID}, BundleID=${HOST_BUNDLE_ID})..."
 xcodebuild \
   -project "${PROJ}" \
   -scheme LunaBridgeVirtualCamera \
   -configuration Release \
   -derivedDataPath "${DERIVED}" \
+  ARCHS="${ARCH_NAME}" \
+  ONLY_ACTIVE_ARCH=YES \
   DEVELOPMENT_TEAM="${TEAM_ID}" \
   LUNABRIDGE_HOST_BUNDLE_ID="${HOST_BUNDLE_ID}" \
   LUNA_TEAM_PREFIX="${TEAM_ID}." \
@@ -100,10 +106,6 @@ cat > "${EXT_ENT}" <<EOF
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
-	<key>com.apple.security.application-groups</key>
-	<array>
-		<string>${TEAM_ID}.${HOST_BUNDLE_ID}</string>
-	</array>
 </dict>
 </plist>
 EOF
@@ -120,10 +122,6 @@ cat > "${HOST_ENT}" <<EOF
 	<string>${TEAM_ID}</string>
 	<key>com.apple.developer.system-extension.install</key>
 	<true/>
-	<key>com.apple.security.application-groups</key>
-	<array>
-		<string>${TEAM_ID}.${HOST_BUNDLE_ID}</string>
-	</array>
 </dict>
 </plist>
 EOF
@@ -138,9 +136,6 @@ cp -f "${HOST_PROFILE}" "${STAGE_DIR}/LunaBridge.app/Contents/embedded.provision
 codesign --force --timestamp --entitlements "${HOST_ENT}" --options runtime --sign "${SIGN_ID}" "${STAGE_DIR}/LunaBridge.app"
 codesign --verify --deep --strict --verbose=2 "${STAGE_DIR}/LunaBridge.app"
 
-hdiutil create -volname "LunaBridge" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${OUT_DMG}"
-codesign --force --timestamp --sign "${SIGN_ID}" "${OUT_DMG}"
-
 NOTARY_ARGS=()
 if [ -n "${NOTARY_PROFILE:-}" ]; then
   NOTARY_ARGS=(--keychain-profile "${NOTARY_PROFILE}")
@@ -149,9 +144,21 @@ elif [ -n "${NOTARY_KEY:-}" ] && [ -n "${NOTARY_KEY_ID:-}" ] && [ -n "${NOTARY_I
 fi
 
 if [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
+  APP_ZIP="${DERIVED}/LunaBridge-app.zip"
+  rm -f "${APP_ZIP}"
+  ditto -c -k --keepParent "${STAGE_DIR}/LunaBridge.app" "${APP_ZIP}"
+  echo "[release-dmg] Notarizing LunaBridge.app..."
+  xcrun notarytool submit "${APP_ZIP}" "${NOTARY_ARGS[@]}" --wait
+  xcrun stapler staple "${STAGE_DIR}/LunaBridge.app"
+  rm -f "${APP_ZIP}"
+fi
+
+hdiutil create -volname "LunaBridge" -srcfolder "${STAGE_DIR}" -ov -format UDZO "${OUT_DMG}"
+codesign --force --timestamp --sign "${SIGN_ID}" "${OUT_DMG}"
+
+if [ "${#NOTARY_ARGS[@]}" -gt 0 ]; then
   echo "[release-dmg] Submitting ${OUT_DMG} for Apple notarization..."
   xcrun notarytool submit "${OUT_DMG}" "${NOTARY_ARGS[@]}" --wait
-  xcrun stapler staple "${STAGE_DIR}/LunaBridge.app"
   xcrun stapler staple "${OUT_DMG}"
   spctl -a -vvv -t exec "${STAGE_DIR}/LunaBridge.app"
   spctl -a -vvv -t open --context context:primary-signature "${OUT_DMG}"

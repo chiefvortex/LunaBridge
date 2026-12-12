@@ -105,7 +105,11 @@ final class LunaBleBridge: NSObject, CBCentralManagerDelegate, CBPeripheralDeleg
             targetConnectUUID = nil; central.stopScan(); activePeripheral = peripheral; peripheral.delegate = self; central.connect(peripheral, options: nil); return
         }
         let rawName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "Luna"
-        emit("FOUND \(peripheral.identifier.uuidString) \(RSSI.intValue) \(rawName.replacingOccurrences(of: " ", with: "_"))")
+        let cleanName = rawName.replacingOccurrences(of: " ", with: "_")
+            .replacingOccurrences(of: "\r", with: "_")
+            .replacingOccurrences(of: "\n", with: "_")
+            .replacingOccurrences(of: "\t", with: "_")
+        emit("FOUND \(peripheral.identifier.uuidString) \(RSSI.intValue) \(cleanName)")
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {

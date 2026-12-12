@@ -7,7 +7,10 @@ import std.math.*
 const RING_HEADER_REGION: U64 = 4096u64
 const RING_DEFAULT_SLOTS: U32 = 16u32
 
-fun nv12FrameBytes(stride: U64, height: U64): U64 = stride *% height *% 3u64 / 2u64
+fun nv12FrameBytes(stride: U64, height: U64): U64 {
+  if (stride > 65536u64 || height > 65536u64) { return 0u64 }
+  stride * height * 3u64 / 2u64
+}
 
 // ParkedFrameDetector: watches NV12 luma spread & chroma deviation to detect standby gimbal (~50 flat frames).
 data ParkedFrameDetector(
@@ -31,7 +34,7 @@ fun ParkedFrameDetector.feed(&mut this, nv12: &Bytes, width: U32, height: U32, s
   val h = height.toU64()
   val st = stride.toU64()
   val step = if (this.sampleStride == 0u32) { 7u64 } else { this.sampleStride.toU64() }
-  if (st *% h *% 3u64 / 2u64 > nv12.len) { return false }
+  if (w == 0u64 || h == 0u64 || st < w || st > 65536u64 || h > 65536u64 || (st *% h *% 3u64) / 2u64 > nv12.len) { return false }
 
   var minY = 255u32
   var maxY = 0u32

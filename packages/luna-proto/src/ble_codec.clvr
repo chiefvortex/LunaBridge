@@ -157,7 +157,7 @@ fun bleTryParseEncryptedFrame(frame: &Bytes): BleEncryptedFrame {
   }
   val hdrLen = frame[5u64].toU64()
   val ctLen = (frame.getLe32(8u64) ?: 0u32).toU64()
-  if (hdrLen < 43u64 || frame.len < hdrLen +% 4u64 || hdrLen +% ctLen +% 4u64 != frame.len) {
+  if (frame[4u64] != UCD2_VERSION || frame[6u64] != UCD2_TYPE_MESSAGE || hdrLen != BLE_ENCRYPTED_HDR_LEN.toU64() || frame.len < hdrLen +% 4u64 || hdrLen +% ctLen +% 4u64 != frame.len) {
     return BleEncryptedFrame(false, 0u8, 0u8, zNonce, zTag, Bytes(), Bytes())
   }
   val expected = frame.getLe32(frame.len - 4u64) ?: 0u32

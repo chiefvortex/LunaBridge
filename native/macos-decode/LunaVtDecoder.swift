@@ -57,14 +57,19 @@ final class ShmRingWriter {
         let fd = shmName.withCString { fn($0, O_RDWR, 0) }
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
+        var st = Darwin.stat()
+        guard fstat(fd, &st) == 0, st.st_size >= off_t(hdrRegion) else { return false }
         let hdrPtr = mmap(nil, hdrRegion, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
         guard hdrPtr != MAP_FAILED, let hdr = hdrPtr else { return false }
         let magic = hdr.load(fromByteOffset: 0, as: UInt32.self)
+        let version = hdr.load(fromByteOffset: 4, as: UInt32.self)
         let fb = Int(hdr.load(fromByteOffset: 20, as: UInt32.self))
         let sl = Int(hdr.load(fromByteOffset: 24, as: UInt32.self))
         munmap(hdr, hdrRegion)
-        guard magic == 0x3142524C, fb > 0, sl > 0 else { return false }
-        let total = hdrRegion + fb * sl
+        guard magic == 0x3142524C, version == 2, fb > 0, sl >= 2, sl <= 64 else { return false }
+        let (ringBytes, ovR) = fb.multipliedReportingOverflow(by: sl)
+        let (total, ovT) = hdrRegion.addingReportingOverflow(ringBytes)
+        guard !ovR, !ovT, total <= 512 * 1024 * 1024, off_t(total) <= st.st_size else { return false }
         let full = mmap(nil, total, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
         guard full != MAP_FAILED, let mapped = full else { return false }
         base = mapped; totalSize = total; frameBytes = fb; slots = sl
@@ -72,18 +77,21 @@ final class ShmRingWriter {
     }
 
     func write(_ pb: CVPixelBuffer, width w: Int, height h: Int) -> UInt64? {
+        guard w >= 2, h >= 2, h % 2 == 0, CVPixelBufferGetPlaneCount(pb) >= 2 else { return nil }
         let yBytes = w * h, uvH = h / 2
-        guard ensureMapped(), let b = base, frameBytes >= yBytes + w * uvH, slots > 0 else { return nil }
+        guard ensureMapped(), let b = base, frameBytes >= yBytes + w * uvH, slots >= 2 else { return nil }
         let curSeq = Int64(b.load(fromByteOffset: 32, as: Int64.self))
         let nextSeq = max(curSeq + 1, 1)
         let slot = Int((nextSeq - 1) % Int64(slots))
         let dst = b.advanced(by: hdrRegion + slot * frameBytes)
         if let yp = CVPixelBufferGetBaseAddressOfPlane(pb, 0) {
             let ss = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
+            guard ss >= w else { return nil }
             for r in 0..<h { memcpy(dst.advanced(by: r * w), yp.advanced(by: r * ss), w) }
         }
         if let uvp = CVPixelBufferGetBaseAddressOfPlane(pb, 1) {
             let ss = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+            guard ss >= w else { return nil }
             for r in 0..<uvH { memcpy(dst.advanced(by: yBytes + r * w), uvp.advanced(by: r * ss), w) }
         }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
@@ -121,7 +129,7 @@ final class VtHevcDecoder {
     }
 
     deinit {
-        if let s = session { VTDecompressionSessionInvalidate(s) }
+        if let s = session { VTDecompressionSessionWaitForAsynchronousFrames(s); VTDecompressionSessionInvalidate(s) }
         if let ts = transferSession { VTPixelTransferSessionInvalidate(ts) }
     }
 
@@ -296,17 +304,17 @@ while let a = it.next() {
 let decoder = VtHevcDecoder(width: nums.first ?? 1280, height: nums.count > 1 ? nums[1] : 720, cropMode: cropMode, shmName: shmName)
 
 if framed {
-    while let hdr = readExact(STDIN_FILENO, 4) {
-        let auLen = hdr.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
-        if auLen == 0 { if !writeU32BE(STDOUT_FILENO, 0) { break }; continue }
-        guard let au = readExact(STDIN_FILENO, Int(auLen)) else { break }
+    framedLoop: while let hdr = readExact(STDIN_FILENO, 4) {
+        let auLen = hdr.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
+        if auLen == 0 { if !writeU32BE(STDOUT_FILENO, 0) { break framedLoop }; continue }
+        guard auLen <= 16 * 1024 * 1024, let au = readExact(STDIN_FILENO, Int(auLen)) else { break framedLoop }
         switch decoder.decodeAccessUnitResult(au) {
         case .shmSeq(let seq):
-            if !writeU32BE(STDOUT_FILENO, 8) || !writeU64BE(STDOUT_FILENO, seq) { break }
+            if !writeU32BE(STDOUT_FILENO, 8) || !writeU64BE(STDOUT_FILENO, seq) { break framedLoop }
         case .raw(let nv12):
-            if !writeU32BE(STDOUT_FILENO, UInt32(nv12.count)) || !writeExact(STDOUT_FILENO, nv12) { break }
+            if !writeU32BE(STDOUT_FILENO, UInt32(nv12.count)) || !writeExact(STDOUT_FILENO, nv12) { break framedLoop }
         case .none:
-            if !writeU32BE(STDOUT_FILENO, 0) { break }
+            if !writeU32BE(STDOUT_FILENO, 0) { break framedLoop }
         }
     }
 } else {

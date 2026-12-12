@@ -17,7 +17,7 @@ Turn the camera on nearby, hit connect, and you get a 30 fps hardware-decoded li
   - Switch `AF-C`, `Showcase` (close-up), and `AF-S` with `Face Priority` or `Matrix` metering, plus one-click `Snap Focus Now`.
   - Toggle between smooth auto exposure and locked manual ISO, shutter, and Kelvin white balance.
   - Save the last 15 seconds of raw HEVC at any moment to `~/Movies/LunaBridge`.
-- **Formally Verified Core**: `clever prove` discharges 15 bit-vector laws covering UCD2 framing, protobuf tags, zig-zag math, message ID wrap, Annex-B start codes, ring buffer seqlocks, and NV12 geometry, backed by 11 deterministic property-based test suites and branch-free constant-time `clever secrets` P-256 and AES-GCM verification.
+- **Formally Verified Core**: `clever prove` discharges 15 bit-vector laws covering UCD2 framing, protobuf tags, zig-zag math, message ID wrap, Annex-B start codes, ring buffer seqlocks, and NV12 geometry, backed by deterministic property-based test suites, branch-free constant-time `clever secrets` P-256 and AES-GCM verification, and loopback-only HTTP validation (`Host`/`Origin` CSRF checks and `0600` atomic SHM rings).
 - **Linux Support**: Pure C11 POSIX shim (`native/shim/luna_os_shim.c`) with `v4l2loopback`, `ffmpeg` decode, and BlueZ BLE pairing (`native/ble-linux/luna_ble_bluez.py`).
 
 ## Bypassing the Single-Wi-Fi Problem on Mac
@@ -75,7 +75,7 @@ bash native/macos-vcam/build-vcam.sh --args --activate
 To package a Developer ID signed and notarized DMG for GitHub Releases so end users need zero tools or certificates:
 
 ```bash
-DEVELOPMENT_TEAM=<TEAM_ID> SIGN_IDENTITY="Developer ID Application: ..." NOTARY_PROFILE=<keychain-profile> bash packaging/macos/release-dmg.sh
+DEVELOPMENT_TEAM=<TEAM_ID> SIGN_IDENTITY="Developer ID Application: ..." HOST_PROVISION_PROFILE=/path/to/profile.provisionprofile NOTARY_PROFILE=<keychain-profile> bash packaging/macos/release-dmg.sh
 ```
 
 If you share an ad-hoc `.app` zip directly with a friend and Gatekeeper flags it, run `xattr -cr /Applications/LunaBridge.app`.
