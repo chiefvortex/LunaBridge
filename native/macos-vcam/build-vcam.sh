@@ -30,6 +30,7 @@ fi
 
 SIGN_HASH="${SIGN_IDENTITY:-}"
 TEAM_ID="${DEVELOPMENT_TEAM:-}"
+HOST_PROVISION_PROFILE="${HOST_PROVISION_PROFILE:-}"
 XCODE_TEAM_INFO="$(python3 - <<'PY'
 import os, plistlib
 p = os.path.expanduser("~/Library/Preferences/com.apple.dt.Xcode.plist")
@@ -66,6 +67,13 @@ REST_INFO="${XCODE_TEAM_INFO#*|}"
 XCODE_TEAM_ID="${REST_INFO%%|*}"
 XCODE_TEAM_NAME="${REST_INFO#*|}"
 
+if [ -z "${TEAM_ID}" ]; then
+  DEV_ID_LINE="$(security find-identity -v -p codesigning 2>/dev/null | grep "Developer ID Application:" | head -n 1 || true)"
+  if [ -n "${DEV_ID_LINE}" ]; then
+    TEAM_ID="$(printf '%s' "${DEV_ID_LINE}" | sed -n 's/.*(\([A-Z0-9]\{10\}\)).*/\1/p')"
+  fi
+fi
+
 if [ -z "${TEAM_ID}" ] && [ -n "${XCODE_TEAM_ID}" ]; then
   TEAM_ID="${XCODE_TEAM_ID}"
 fi
@@ -75,6 +83,11 @@ if [ -z "${TEAM_ID}" ]; then
     | openssl x509 -noout -subject 2>/dev/null \
     | sed -n 's/.*OU=\([A-Z0-9]\{10\}\).*/\1/p' \
     | head -n 1 || true)"
+fi
+
+if [ -z "${SIGN_HASH}" ] && [ -n "${HOST_PROVISION_PROFILE}" ] && [ -f "${HOST_PROVISION_PROFILE}" ]; then
+  SIGN_HASH="$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk -v tid="${TEAM_ID}" '/Developer ID Application:/ && (tid == "" || index($0, "(" tid ")") > 0) {print $2; exit}' || true)"
 fi
 
 if [ -z "${SIGN_HASH}" ]; then
@@ -131,7 +144,7 @@ build_unsigned() {
 
 SIGNED_OK=0
 if [ "${LUNA_DEV_SIGN:-1}" != "0" ] && [ -n "${TEAM_ID}" ] && [ -n "${SIGN_HASH}" ]; then
-  HOST_BUNDLE_ID="${LUNABRIDGE_HOST_BUNDLE_ID:-com.${TEAM_ID}.lunabridgevcam}"
+  HOST_BUNDLE_ID="${LUNABRIDGE_HOST_BUNDLE_ID:-org.lunabridge.vcam}"
   HOST_BUNDLE_ID="$(printf '%s' "${HOST_BUNDLE_ID}" | tr '[:upper:]' '[:lower:]')"
   echo "[lunabridge] Building & signing LunaBridge.app (Team=${TEAM_ID}, Cert=${SIGN_HASH}, BundleID=${HOST_BUNDLE_ID})..."
   if xcodebuild \
@@ -142,18 +155,16 @@ if [ "${LUNA_DEV_SIGN:-1}" != "0" ] && [ -n "${TEAM_ID}" ] && [ -n "${SIGN_HASH}
     DEVELOPMENT_TEAM="${TEAM_ID}" \
     CODE_SIGN_IDENTITY="Apple Development" \
     LUNABRIDGE_HOST_BUNDLE_ID="${HOST_BUNDLE_ID}" \
+    LUNA_TEAM_PREFIX="${TEAM_ID}." \
     -allowProvisioningUpdates \
     build; then
     APP_PATH="${DERIVED}/Build/Products/Release/LunaBridge Virtual Camera.app"
+    codesign -d --entitlements "${DERIVED}/host-signed.entitlements" --xml "${APP_PATH}"
     bundle_helpers "${APP_PATH}"
     for bin in "${APP_PATH}/Contents/Helpers/"*; do
       codesign --force --options runtime --sign "${SIGN_HASH}" "${bin}"
     done
-    SYSX="$(find "${APP_PATH}/Contents/Library/SystemExtensions" -maxdepth 1 -name '*.systemextension' | head -n 1 || true)"
-    if [ -n "${SYSX}" ]; then
-      codesign --force --preserve-metadata=entitlements --options runtime --sign "${SIGN_HASH}" "${SYSX}"
-    fi
-    codesign --force --preserve-metadata=entitlements --options runtime --sign "${SIGN_HASH}" "${APP_PATH}"
+    codesign --force --entitlements "${DERIVED}/host-signed.entitlements" --options runtime --sign "${SIGN_HASH}" "${APP_PATH}"
     SIGNED_OK=1
   else
     echo "[lunabridge] Signed CMIOExtension provisioning failed for Team ${TEAM_ID} (Personal Team lacks System Extension capability). Refresh Xcode -> Settings -> Apple Accounts -> Download Manual Profiles after Apple confirms paid activation, then re-run: bash native/macos-vcam/build-vcam.sh --args --activate"

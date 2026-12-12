@@ -59,6 +59,14 @@ tools/usb-baseline.tsv
 *.token
 *.creds
 .paired_camera.creds
+*.provisionprofile
+*.mobileprovision
+*.p12
+*.p8
+*.cer
+*.csr
+*.key
+*.dmg
 
 
 # NuGet-Paketcache fuer die C++/WinRT-Projekte (wird per restore neu geholt)

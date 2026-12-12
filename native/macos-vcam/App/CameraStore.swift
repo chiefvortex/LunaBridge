@@ -337,6 +337,7 @@ final class CameraStore: NSObject, OSSystemExtensionRequestDelegate {
         let pipe = Pipe(); p.standardOutput = pipe; try? p.run(); p.waitUntilExit()
         let txt = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         if txt.contains(extensionID) && txt.contains("[activated enabled]") { vcamActive = true; vcamStateLabel = "Active · Select in FaceTime / Zoom / OBS" }
+        else if txt.contains(extensionID) && txt.contains("[activated waiting for user]") { vcamActive = false; vcamStateLabel = "Enable in System Settings -> Camera Extensions" }
     }
 
     nonisolated func request(_ request: OSSystemExtensionRequest, actionForReplacingExtension existing: OSSystemExtensionProperties, withExtension ext: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction { .replace }
