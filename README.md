@@ -36,12 +36,19 @@ You have two ways around this:
 I want this repo to be useful out of the box without overselling where things stand today:
 
 - **BLE Station Mode is newly wired**: Direct AP mode has been soak-tested past 219,000 continuous decoded frames at 30 fps on physical Luna Ultra hardware. BLE Station Mode (`cmd 147` + `cmd 112`) is freshly implemented from the Insta360 protobuf spec (`OpenInstaCine` / `insta360-nas`). Stick to 2.4 GHz or dual-band WPA2 networks, make sure router AP client isolation is off, and use a static DHCP lease on your router if the camera's LAN IP changes across reboots.
-- **Apple gates native Virtual Camera extensions behind a paid Developer Team**: macOS refuses to load `CMIOExtension` system extensions signed with a free Apple Personal Team. Because of that, `make macos-app` automatically falls back to an ad-hoc build and runs a built-in hardware-JPEG MJPEG server at `http://127.0.0.1:8422/stream.mjpg`. Add that URL as a Browser Source or Media Source in **OBS Studio** and click **Start Virtual Camera** to use it in Zoom, Meet, FaceTime, or Discord right away with zero Apple certificates. If you have an active paid Apple Developer Team (or grab a notarized Release DMG once published), native `LunaBridge Virtual Camera` activation works directly without OBS.
+- **Native Virtual Camera requires Developer ID signing when building from source**: Anyone on macOS 14+ can grab the signed and notarized [`LunaBridge-macOS.dmg`](https://github.com/chiefvortex/LunaBridge/releases/download/clever-v1.0.0/LunaBridge-macOS.dmg) from [GitHub Releases](https://github.com/chiefvortex/LunaBridge/releases/tag/clever-v1.0.0) to use native `LunaBridge Virtual Camera` directly in FaceTime, Zoom, Google Meet, Discord, or OBS with zero Xcode and zero Apple certificates. If you build from source via `make macos-app` without a paid Apple Developer Team, macOS refuses free Personal Team `CMIOExtension` loading, so the app automatically falls back to an ad-hoc build plus a built-in hardware-JPEG MJPEG server at `http://127.0.0.1:8422/stream.mjpg` for OBS Studio.
 - **30 fps wireless preview ceiling**: The camera's TCP `6666` live preview stream runs at 30 fps. It does not output 60 fps over the wireless preview link.
 - **Autofocus quirks on the hardware**: The Luna Ultra's autofocus motor responds fastest when `Face Priority` metering or `DeepTrack` has a subject box. If focus ever parks soft after waking up, click **Focus -> Snap Focus Now** (which runs a 700 ms face-AF acquisition pulse) or click your face in the stage window.
 - **Standard USB Wi-Fi dongles on modern macOS**: Unlike Windows and Linux, macOS 14+ on Apple Silicon dropped third-party Wi-Fi kext support, so random USB Wi-Fi sticks usually will not work as a second radio on a Mac. Use BLE Station Mode, Ethernet, iPhone USB tethering, or a USB-C travel router instead.
 
-## One-Command Mac Setup
+## Quick Install on Mac (Notarized DMG, No Xcode Needed)
+
+1. Download [`LunaBridge-macOS.dmg`](https://github.com/chiefvortex/LunaBridge/releases/download/clever-v1.0.0/LunaBridge-macOS.dmg) from the [`clever-v1.0.0` release](https://github.com/chiefvortex/LunaBridge/releases/tag/clever-v1.0.0) and drag `LunaBridge.app` into `/Applications`.
+2. Open `LunaBridge.app` and allow **Bluetooth** and **Local Network** access.
+3. Enable **LunaBridge Virtual Camera** in `System Settings -> General -> Login Items & Extensions -> Camera Extensions`.
+4. Pick **LunaBridge Virtual Camera** directly in FaceTime, Zoom, Google Meet, Discord, or OBS.
+
+## Build from Source on Mac
 
 ### Prerequisites
 - macOS 14.0+ (Apple Silicon recommended)
